@@ -279,6 +279,14 @@ enabled.
 | `minChars` | `12` | shorter texts are never sent |
 | `responseEnabled` | `false` | the assistant-side leg, independent of `enabled` |
 | `responseTarget` | `fr` | language the reply is translated into |
+| `source` | `auto` | prompt-leg source; anything but `auto` skips detection |
+| `responseSource` | `auto` | response-leg source; anything but `auto` skips detection |
+
+Forcing a source trades a ~10 ms detection for a wrong-language risk. Measured on
+the response leg: French text sent with `source: "en"` came back **reworded**
+(`traduit uniquement` -> `traite uniquement`) after 389 ms, while `auto` returned
+it byte-identical in 6 ms. Leave both at `auto` unless the traffic really is
+single-language.
 
 Fail-open: any error, timeout, or unexpected body leaves the prompt
 byte-identical. Slash commands, bare URLs and non-letters are skipped.

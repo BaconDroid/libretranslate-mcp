@@ -150,6 +150,33 @@ test("an English reply is translated and its code span survives", async () => {
   assert.match(out, /\[DONE\]/);
 });
 
+test("a forced responseSource skips detection and sends the source explicitly", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { responseEnabled: true, responseTarget: "fr", responseSource: "en" },
+    {
+      fetchImpl: routed({
+        detect: () => {
+          throw new Error("detect must not be called when the source is forced");
+        },
+        translate: (body) => {
+          seen.push(body);
+          return jsonResponse({ translatedText: "Voici le correctif." });
+        },
+      }),
+    },
+  );
+  await plugin.setup(ctx);
+  const body = sseBody(chunk({ content: "Here is the fix." }));
+  const event = { kind: "primary", sessionID: "s1", response: sseResponse(body) };
+  await ctx.hooks["http.response"](event);
+
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].source, "en", "the forced source reaches the engine");
+  assert.equal(seen[0].target, "fr");
+  assert.match(await event.response.text(), /Voici le correctif/);
+});
+
 test("fail-open: a translator error leaves the reply untouched", async () => {
   const ctx = makeCtx(
     { responseEnabled: true, responseTarget: "fr" },

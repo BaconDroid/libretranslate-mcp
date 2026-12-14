@@ -20,6 +20,8 @@ const DEFAULTS = {
   minChars: 12,
   responseEnabled: false,
   responseTarget: "fr",
+  source: "auto",
+  responseSource: "auto",
 };
 
 const MAX_PARENT_LOOKUPS = 500;
@@ -60,6 +62,8 @@ function readConfig(options) {
     responseTarget: String(
       raw["responseTarget"] ?? env["LIBRETRANSLATE_PLUGIN_RESPONSE_TARGET"] ?? DEFAULTS.responseTarget,
     ),
+    source: String(raw["source"] ?? env["LIBRETRANSLATE_PLUGIN_SOURCE"] ?? DEFAULTS.source),
+    responseSource: String(raw["responseSource"] ?? env["LIBRETRANSLATE_PLUGIN_RESPONSE_SOURCE"] ?? DEFAULTS.responseSource),
   };
 }
 
@@ -85,7 +89,7 @@ async function postJson(url, payload, config, fetchImpl) {
 async function translateText(text, config, fetchImpl) {
   const parsed = await postJson(
     `${config.url}/translate`,
-    { q: text, source: "auto", target: config.target, format: "text" },
+    { q: text, source: config.source ?? "auto", target: config.target, format: "text" },
     config,
     fetchImpl,
   );
@@ -184,13 +188,20 @@ const plugin = {
             event.response = responseWith(original, bodyText);
             return;
           }
-          const detected = await detectLanguage(text, config, fetchImpl);
-          if (detected === null || detected === config.responseTarget) {
-            event.response = responseWith(original, bodyText);
-            return;
+          const forced = config.responseSource !== "auto" && config.responseSource.length > 0;
+          if (!forced) {
+            const detected = await detectLanguage(text, config, fetchImpl);
+            if (detected === null || detected === config.responseTarget) {
+              event.response = responseWith(original, bodyText);
+              return;
+            }
           }
           const translated = await translateSegments(text, config.minChars, (segment) =>
-            translateText(segment, { ...config, target: config.responseTarget }, fetchImpl),
+            translateText(
+              segment,
+              { ...config, source: config.responseSource, target: config.responseTarget },
+              fetchImpl,
+            ),
           );
           event.response =
             translated === text
