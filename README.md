@@ -173,6 +173,8 @@ any stray write there corrupts the protocol.
 |---|---|---|
 | `GET /health` | none | Liveness. Never contacts LibreTranslate, so a slow upstream does not make the container look dead. |
 | `POST /mcp` | bearer, when `AUTH_TOKEN` is set | Stateless Streamable HTTP. `GET`/`DELETE` on this path return `405`. |
+| `POST /translate` | bearer, when `AUTH_TOKEN` is set | Plain JSON: `{q, source?, target, format?}` -> `{translatedText, detectedLanguage?}`. Same upstream contract as the tool, for callers that do not speak MCP (the prompt plugin). Upstream failures answer `502`. |
+| `POST /detect` | bearer, when `AUTH_TOKEN` is set | Plain JSON: `{q}` (string or array) -> `{detections, unreadable}`. |
 
 `/health` is unauthenticated by design: a liveness probe that fails without a
 token is a liveness probe nobody runs. It exposes no secrets — service name,
@@ -262,6 +264,34 @@ in the tool error. Call `languages` to see reality.
 - **Token comparison is constant-time.** `crypto.timingSafeEqual`, with a
   length check first because that function throws on unequal buffer lengths.
 
+## Prompt plugin (optional)
+
+`plugin/server.js` is an OpenCode **prompt-leg** plugin: it rewrites the user's
+text at admission so the model receives the target language. It is off unless
+enabled.
+
+| Option | Default | Notes |
+|---|---|---|
+| `enabled` | `false` | also `LIBRETRANSLATE_PLUGIN_ENABLED=1` |
+| `url` | `http://127.0.0.1:8787` | this server's plain-JSON face |
+| `target` | `en` | |
+| `timeoutMs` | `5000` | |
+| `minChars` | `12` | shorter prompts are never sent |
+
+Fail-open: any error, timeout, or unexpected body leaves the prompt
+byte-identical. Slash commands, bare URLs and non-letters are skipped.
+
+```jsonc
+{ "plugins": [{ "package": "/path/to/libretranslate-mcp/plugin", "options": { "enabled": true } }] }
+```
+
+**The response leg is not implemented.** On OpenCode v2 the plugin API exposes
+`session.hook` domains only (`prompt`, `context`, `compaction`, `generate`,
+`title`, `model.request`, `http.request`, `http.response`, `retry`); the V1
+`experimental.text.complete` / `chat.message` hooks are absent from the v2
+runtime. Translating the assistant's reply therefore needs raw provider response
+rewriting (`http.response`), which is provider-specific and buffers the stream.
+
 ## Project layout
 
 ```
@@ -283,6 +313,9 @@ shim/
   requirements.txt             pinned engine dependencies
   tests/test_shim.py           contract tests (no model download)
   Dockerfile.engine            engine-only image for the split topology
+plugin/
+  server.js                    OpenCode prompt-leg plugin (fail-open)
+  server.test.mjs              node --test suite for the plugin
 tsconfig.json
 Dockerfile                     combined image: MCP + engine shim
 entrypoint-mcp.sh              standalone-MCP container entrypoint (split topology)

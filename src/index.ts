@@ -28,6 +28,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 
 import { DEFAULT_HTTP_PORT, DEFAULT_MAX_BODY_BYTES, SERVER_NAME, SERVER_VERSION } from "./constants.js";
 import { createServer } from "./server.js";
+import { LibreTranslateClient } from "./services/libretranslate.js";
 
 // --- HTTP transport layer ---------------------------------------------------
 
@@ -223,7 +224,101 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, authToke
     return;
   }
 
-  sendJson(res, 404, { error: `Unknown path: ${path}. Available: GET /health, POST /mcp.` });
+  if (path === "/translate" || path === "/detect") {
+    if (req.method !== "POST") {
+      sendJson(res, 405, { error: `Method ${req.method ?? "unknown"} not allowed on ${path}. Use POST.` }, { Allow: "POST" });
+      return;
+    }
+    await handlePlainTranslation(req, res, authToken, maxBodyBytes, path);
+    return;
+  }
+
+  sendJson(res, 404, {
+    error: `Unknown path: ${path}. Available: GET /health, POST /mcp, POST /translate, POST /detect.`,
+  });
+}
+
+/**
+ * Plain-JSON translation for callers that are not MCP clients (the OpenCode
+ * prompt plugin is one). It answers with the same upstream shapes the tools
+ * use, so a caller does not have to speak the MCP protocol to reach the engine
+ * that only listens on the container's loopback.
+ */
+async function handlePlainTranslation(
+  req: IncomingMessage,
+  res: ServerResponse,
+  authToken: string,
+  maxBodyBytes: number,
+  path: "/translate" | "/detect",
+): Promise<void> {
+  if (authToken.length > 0 && !isAuthorized(req, authToken)) {
+    sendJson(
+      res,
+      401,
+      { error: "Unauthorized: a valid `Authorization: Bearer <token>` header is required." },
+      { "WWW-Authenticate": `Bearer realm="${SERVER_NAME}"` },
+    );
+    return;
+  }
+
+  const body = await readJsonBody(req, maxBodyBytes);
+  if (body.status === "too_large") {
+    sendJson(res, 413, { error: `Request body exceeds the ${maxBodyBytes} byte limit (MAX_BODY_BYTES).` });
+    res.on("finish", () => req.destroy());
+    return;
+  }
+  if (body.status === "invalid") {
+    sendJson(res, 400, { error: body.message });
+    return;
+  }
+  if (body.status === "aborted") return;
+
+  const payload = body.value;
+  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
+    sendJson(res, 400, { error: "Request body must be a JSON object" });
+    return;
+  }
+  const fields = payload as Record<string, unknown>;
+
+  const client = new LibreTranslateClient();
+  try {
+    if (path === "/detect") {
+      const q = fields["q"];
+      if (typeof q !== "string" && !Array.isArray(q)) {
+        sendJson(res, 400, { error: "q must be a string or an array of strings" });
+        return;
+      }
+      const result = await client.detect(q as string | string[]);
+      sendJson(res, 200, { detections: result.detections, unreadable: result.unreadable });
+      return;
+    }
+
+    const q = fields["q"];
+    const target = fields["target"];
+    if (typeof q !== "string") {
+      sendJson(res, 400, { error: "q must be a single string" });
+      return;
+    }
+    if (typeof target !== "string" || target.length === 0) {
+      sendJson(res, 400, { error: "Missing required field: target" });
+      return;
+    }
+    const source = typeof fields["source"] === "string" ? fields["source"] : "auto";
+    const format = fields["format"] === "html" ? "html" : "text";
+    const result = await client.translate({ q, source, target, format, alternatives: 0 });
+    sendJson(res, 200, {
+      translatedText: result.translatedText,
+      detectedLanguage: result.detectedLanguage,
+      source,
+      target,
+      format,
+    });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    // An upstream rejection is the caller's answer, not a crash: surface 502 so
+    // a caller can tell "the engine refused" from "this server is broken".
+    sendJson(res, 502, { error: message });
+  }
 }
 
 // --- Transports and switch --------------------------------------------------
