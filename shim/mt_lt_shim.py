@@ -27,20 +27,26 @@ else:
     }
 
 CHUNK_CHARS = 1500
-SENTENCE_END = re.compile(r".*?[.!?...]+(?:\s+|$)", re.S)
+BOUNDARY = re.compile(r"\n\n|\n|[.!?...](?:\s+|$)")
 
 app = Flask(__name__)
 
 
 def split_for_translation(text, limit=CHUNK_CHARS):
-    """Split at sentence ends; whitespace stays inside the chunks, so joining
-    the translated chunks back reproduces the input exactly."""
+    """Split on structural boundaries: paragraph break, line break, or
+    sentence-final punctuation followed by any whitespace or nothing (end of
+    text). Whitespace stays inside the units, so rejoining the chunks
+    reproduces the input exactly."""
     if len(text) <= limit:
         return [text]
-    pieces = SENTENCE_END.findall(text)
-    consumed = sum(len(piece) for piece in pieces)
-    if consumed < len(text):
-        pieces.append(text[consumed:])
+    pieces = []
+    start = 0
+    for match in BOUNDARY.finditer(text):
+        end = match.end()
+        pieces.append(text[start:end])
+        start = end
+    if start < len(text):
+        pieces.append(text[start:])
     chunks = []
     current = ""
     for piece in pieces:

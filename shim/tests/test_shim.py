@@ -71,6 +71,41 @@ def test_split_prefers_sentence_ends():
         assert chunk.rstrip()[-1] in ".!?...", f"chunk {index} does not end at a sentence boundary: {chunk[-20:]!r}"
 
 
+def test_split_respects_line_breaks():
+    text = "Line one of this paragraph goes here.\nLine two of it goes here.\n" * 40
+    chunks = mt_lt_shim.split_for_translation(text)
+    assert "".join(chunks) == text, "chunks must reassemble the input exactly"
+    assert len(chunks) > 1, "multi-line text above the limit must split"
+    for index, chunk in enumerate(chunks[:-1]):
+        assert chunk.endswith("\n"), f"chunk {index} must end on a line break: {chunk[-30:]!r}"
+
+
+def test_split_respects_paragraph_breaks():
+    paragraph = "".join(f"Sentence {i} of this paragraph goes here.\n" for i in range(5)) + "\n"
+    text = paragraph * 8
+    chunks = mt_lt_shim.split_for_translation(text)
+    assert "".join(chunks) == text, "chunks must reassemble the input exactly"
+    assert len(chunks) > 1, "multi-paragraph text above the limit must split"
+    for index, chunk in enumerate(chunks[:-1]):
+        assert chunk.endswith("\n"), f"chunk {index} must end on a structural boundary: {chunk[-30:]!r}"
+
+
+def test_split_treats_any_whitespace_after_punctuation_as_a_boundary():
+    text = "A clause with several words inside it.  \t" * 50
+    chunks = mt_lt_shim.split_for_translation(text)
+    assert "".join(chunks) == text, "chunks must reassemble the input exactly"
+    assert len(chunks) > 1, "text above the limit must split"
+    for index, chunk in enumerate(chunks[:-1]):
+        assert chunk[-1].isspace(), f"chunk {index} must end on whitespace: {chunk[-20:]!r}"
+
+
+def test_split_treats_end_of_text_as_a_boundary():
+    text = "A single sentence that runs on and on " * 40 + "and stops right here."
+    chunks = mt_lt_shim.split_for_translation(text)
+    assert "".join(chunks) == text, "chunks must reassemble the input exactly"
+    assert chunks[-1].endswith("."), "the final fragment must keep its ending"
+
+
 def test_split_handles_unsplittable_word():
     text = "x" * 4000
     chunks = mt_lt_shim.split_for_translation(text)
