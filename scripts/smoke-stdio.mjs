@@ -176,7 +176,10 @@ const run = async () => {
 
   try {
     // the startup banner must appear on stderr, since stdout is the protocol
-    await new Promise((r) => setTimeout(r, 600));
+    const bannerDeadline = Date.now() + 15000;
+    while (!/LibreTranslate MCP Server läuft \(stdio\)/.test(stderrBuffer) && Date.now() < bannerDeadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
 
     console.log("protocol hygiene");
     await check("the startup banner goes to stderr, not stdout", async () => {
