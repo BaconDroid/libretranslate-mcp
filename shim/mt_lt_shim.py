@@ -1,4 +1,5 @@
 import os
+import re
 
 from flask import Flask, jsonify, request
 from langdetect import DetectorFactory, LangDetectException, detect_langs
@@ -25,9 +26,43 @@ else:
         "ro": "Romanian",
     }
 
-MAX_CHARS = 4000
+CHUNK_CHARS = 1500
+SENTENCE_END = re.compile(r".*?[.!?...]+(?:\s+|$)", re.S)
 
 app = Flask(__name__)
+
+
+def split_for_translation(text, limit=CHUNK_CHARS):
+    """Split at sentence ends; whitespace stays inside the chunks, so joining
+    the translated chunks back reproduces the input exactly."""
+    if len(text) <= limit:
+        return [text]
+    pieces = SENTENCE_END.findall(text)
+    consumed = sum(len(piece) for piece in pieces)
+    if consumed < len(text):
+        pieces.append(text[consumed:])
+    chunks = []
+    current = ""
+    for piece in pieces:
+        rest = piece
+        while len(rest) > limit:
+            cut = rest.rfind(" ", 0, limit + 1)
+            if cut <= 0:
+                cut = limit
+            if current:
+                chunks.append(current)
+                current = ""
+            chunks.append(rest[:cut])
+            rest = rest[cut:]
+        if len(current) + len(rest) <= limit:
+            current += rest
+        else:
+            if current:
+                chunks.append(current)
+            current = rest
+    if current:
+        chunks.append(current)
+    return chunks
 
 _engine = None
 
@@ -95,6 +130,22 @@ def translate_text(q, source, target):
     return tok.decode(generated[0], skip_special_tokens=True)
 
 
+def translate_long(q, source, target):
+    chunks = split_for_translation(q)
+    if len(chunks) == 1:
+        return translate_text(q, source, target)
+    out = []
+    for chunk in chunks:
+        lead = len(chunk) - len(chunk.lstrip())
+        body = chunk[lead:].rstrip()
+        trail = len(chunk) - lead - len(body)
+        if body:
+            out.append(chunk[:lead] + translate_text(body, source, target) + chunk[lead + len(body):])
+        else:
+            out.append(chunk)
+    return "".join(out)
+
+
 @app.route("/languages")
 def languages():
     return jsonify(
@@ -138,11 +189,7 @@ def translate():
     if isinstance(alternatives, (int, float)) and alternatives > 0:
         return jsonify({"error": "alternatives are not supported"}), 400
     if not q.strip():
-        return jsonify({"translatedText": q}), 200
-    if len(q) > MAX_CHARS:
-        return jsonify(
-            {"error": f"input is {len(q)} characters, beyond the {MAX_CHARS}-character cap; segment it"}
-        ), 413
+        return jsonify({"translatedText": q, "source": source, "target": target}), 200
 
     detected = None
     if source in ("", "auto"):
@@ -155,13 +202,13 @@ def translate():
     if source not in LANGS:
         return jsonify({"error": f"Unsupported source language: {source}"}), 400
     if source == target:
-        payload = {"translatedText": q}
+        payload = {"translatedText": q, "source": source, "target": target}
         if detected:
             payload["detectedLanguage"] = detected
         return jsonify(payload), 200
 
     try:
-        result = translate_text(q, source, target)
+        result = translate_long(q, source, target)
     except ValueError as exc:
         return jsonify({"error": str(exc)}), 413
 

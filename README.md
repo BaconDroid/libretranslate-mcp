@@ -9,11 +9,11 @@ It is a thin, honest wrapper over LibreTranslate's REST API. It does no
 translation itself, has no glossary, no document translation, and no
 translation memory.
 
-**Deployment has not happened yet.** The open items, the commands that close
-them, and the traps for the next session live in
-`unraid-stack/docs/LIBRETRANSLATE-MCP-NEXT.md` — in the **private**
-`BaconDroid/unraid-stack` repository, so the link below resolves only for
-account holders, not for anonymous visitors.
+**Deployment:** the combined image `ghcr.io/bacondroid/libretranslate-mcp:latest`
+runs this server together with an engine shim, so one container serves the whole
+translation stage. See [`shim/`](shim/) below and
+`unraid-stack/docs/PROMPT-PIPELINE-PLAN.md`. Open items from the two-container
+attempt live in `unraid-stack/docs/LIBRETRANSLATE-MCP-NEXT.md` (private repo).
 
 ---
 
@@ -216,6 +216,24 @@ No input. Lists what *this instance* can do: `code`, `name`, and `targets` per
 language. Use it to pick valid `source`/`target` values — a language absent
 here cannot be used.
 
+## Engine shim (combined image)
+
+The container image builds this server **and** an engine behind it, so the
+combined deployment needs no separate LibreTranslate container:
+
+| | |
+|---|---|
+| code | `shim/mt_lt_shim.py` - Flask serving `GET /languages`, `POST /detect`, `POST /translate` |
+| engines | `ENGINE=opus` (default): two Helsinki-NLP Opus-MT models, en<->fr. `ENGINE=versor`: versorMT-EU10, 10 languages, 90 direct directions |
+| weights | downloaded at **runtime** into `HF_HOME`, never bundled (keeps the licences clean) |
+| contract | single-string `q`, `format=text`, no `alternatives` - anything else is 400, never a silently wrong answer |
+| long input | batched: sentence-boundary chunks of ~1500 chars translated sequentially, spliced back by offset; a segment over the 496-token window after word-splitting returns 413 |
+| tests | `shim/tests/` - `python -m pytest shim/tests -q`, needs only flask + langdetect (engine loading is lazy, no model download) |
+
+The engine listens on loopback `5000` inside the container; only the MCP port
+`8787` is published. Benchmarks and the engine-selection rationale live in
+`unraid-stack/docs/PROMPT-PIPELINE-PLAN.md`, Section 1.
+
 ## Which languages are available
 
 This client does not know. LibreTranslate only loads the language models the
@@ -259,9 +277,15 @@ src/
     translate.ts               registerTranslateTools
     detect.ts                  registerDetectTools
     languages.ts               registerLanguagesTools
+shim/
+  mt_lt_shim.py                LibreTranslate-API engine shim (Opus-MT / versorMT)
+  entrypoint-combined.sh       runs the engine and this server in one container
+  requirements.txt             pinned engine dependencies
+  tests/test_shim.py           contract tests (no model download)
+  Dockerfile.engine            engine-only image for the split topology
 tsconfig.json
-Dockerfile
-entrypoint-mcp.sh
+Dockerfile                     combined image: MCP + engine shim
+entrypoint-mcp.sh              standalone-MCP container entrypoint (split topology)
 .env.example
 .github/workflows/build.yml
 ```

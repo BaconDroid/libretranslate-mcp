@@ -5,6 +5,7 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 os.environ.setdefault("ENGINE", "opus")
 
+import mt_lt_shim
 from mt_lt_shim import app
 
 client = app.test_client()
@@ -12,53 +13,87 @@ client = app.test_client()
 
 def test_languages_lists_en_fr():
     response = client.get("/languages")
-    assert response.status_code == 200
-    assert {entry["code"] for entry in response.get_json()} == {"en", "fr"}
+    assert response.status_code == 200, f"HTTP {response.status_code}"
+    body = response.get_json()
+    assert {entry["code"] for entry in body} == {"en", "fr"}, f"codes {sorted(entry['code'] for entry in body)}"
+    assert all(entry["targets"] for entry in body), f"empty targets: {body}"
 
 
 def test_missing_target_is_400():
-    assert client.post("/translate", json={"q": "hello"}).status_code == 400
+    assert client.post("/translate", json={"q": "hello"}).status_code == 400, "missing target must be 400"
 
 
 def test_unsupported_target_is_400():
-    assert client.post("/translate", json={"q": "hello", "target": "de"}).status_code == 400
+    assert client.post("/translate", json={"q": "hello", "target": "de"}).status_code == 400, "unsupported target must be 400"
 
 
 def test_array_q_is_400():
-    assert client.post("/translate", json={"q": ["hello", "world"], "target": "fr"}).status_code == 400
+    assert client.post("/translate", json={"q": ["hello", "world"], "target": "fr"}).status_code == 400, "array q must be 400"
 
 
 def test_html_format_is_400():
-    assert client.post("/translate", json={"q": "hello", "target": "fr", "format": "html"}).status_code == 400
+    assert client.post("/translate", json={"q": "hello", "target": "fr", "format": "html"}).status_code == 400, "html must be 400"
 
 
 def test_alternatives_is_400():
-    assert client.post("/translate", json={"q": "hello", "target": "fr", "alternatives": 2}).status_code == 400
+    assert client.post("/translate", json={"q": "hello", "target": "fr", "alternatives": 2}).status_code == 400, "alternatives must be 400"
 
 
 def test_empty_input_returns_empty():
     response = client.post("/translate", json={"q": "", "source": "en", "target": "fr"})
-    assert response.status_code == 200
-    assert response.get_json()["translatedText"] == ""
+    assert response.status_code == 200, f"HTTP {response.status_code}"
+    body = response.get_json()
+    assert body["translatedText"] == "", f"expected empty, got {body['translatedText']!r}"
+    assert body["source"] == "en" and body["target"] == "fr", f"echoed fields wrong: {body}"
 
 
-def test_oversized_input_is_413():
-    response = client.post("/translate", json={"q": "a" * 4001, "source": "en", "target": "fr"})
-    assert response.status_code == 413
+def test_long_input_is_not_rejected_early():
+    long_q = "word " * 900
+    response = client.post("/translate", json={"q": long_q, "source": "en", "target": "en"})
+    assert response.status_code == 200, f"HTTP {response.status_code} - long input must not be rejected"
+    body = response.get_json()
+    assert body["translatedText"] == long_q, "self-translation must return the input unchanged"
+    assert len(body["translatedText"]) == len(long_q), "round-trip length must match the input"
+
+
+def test_split_reassembles_exactly():
+    text = ("The house is very old. " * 100) + "Tail without a period"
+    chunks = mt_lt_shim.split_for_translation(text)
+    assert "".join(chunks) == text, "chunks must reassemble the input exactly"
+    assert len(chunks) > 1, f"expected a split, got {len(chunks)} chunk(s)"
+    assert all(len(chunk) <= mt_lt_shim.CHUNK_CHARS for chunk in chunks[:-1]), "non-final chunks must respect the limit"
+
+
+def test_split_prefers_sentence_ends():
+    text = ("Sentence one is here. " * 40) + "End"
+    chunks = mt_lt_shim.split_for_translation(text)
+    for index, chunk in enumerate(chunks[:-1]):
+        assert chunk.rstrip()[-1] in ".!?...", f"chunk {index} does not end at a sentence boundary: {chunk[-20:]!r}"
+
+
+def test_split_handles_unsplittable_word():
+    text = "x" * 4000
+    chunks = mt_lt_shim.split_for_translation(text)
+    assert "".join(chunks) == text, "monster word must reassemble exactly"
+    assert len(chunks) == 3, f"expected 3 chunks of <=1500, got {[len(c) for c in chunks]}"
+    assert all(len(chunk) <= mt_lt_shim.CHUNK_CHARS for chunk in chunks), "every chunk must respect the limit"
 
 
 def test_self_translation_returns_input():
     response = client.post("/translate", json={"q": "hello", "source": "en", "target": "en"})
-    assert response.status_code == 200
-    assert response.get_json()["translatedText"] == "hello"
+    assert response.status_code == 200, f"HTTP {response.status_code}"
+    body = response.get_json()
+    assert body["translatedText"] == "hello", f"got {body['translatedText']!r}"
+    assert body["source"] == "en" and body["target"] == "en", f"echoed fields wrong: {body}"
 
 
 def test_detect_keeps_positional_alignment():
     response = client.post("/detect", json={"q": ["hello", "12345"]})
-    assert response.status_code == 200
+    assert response.status_code == 200, f"HTTP {response.status_code}"
     body = response.get_json()
-    assert len(body) == 2
-    assert "language" not in body[1]
+    assert len(body) == 2, f"one entry per input, got {len(body)}"
+    assert body[0].get("language") is not None, f"readable input must carry a language: {body[0]}"
+    assert "language" not in body[1], f"unreadable input must omit language: {body[1]}"
 
 
 def test_unknown_engine_fails_loudly():
@@ -66,4 +101,4 @@ def test_unknown_engine_fails_loudly():
     proc = subprocess.run(
         [sys.executable, "mt_lt_shim.py"], cwd=here, env={**os.environ, "ENGINE": "versr"}, capture_output=True
     )
-    assert proc.returncode != 0
+    assert proc.returncode != 0, "unknown ENGINE must exit non-zero"
