@@ -43,8 +43,10 @@ def split_for_translation(text, limit=CHUNK_CHARS):
     and only an oversized unit descends to the next level. Paragraph breaks
     are honoured at every size: the engine flattens newlines inside a chunk,
     so each paragraph is its own chunk and translate_long keeps the trailing
-    delimiter. No mid-word cuts: a segment with no punctuation at all passes
-    whole and translate_text's token-window guard rejects it with 413."""
+    delimiter. When punctuation runs out, the text is bisected at the
+    whitespace nearest the middle until every piece fits; a segment with no
+    whitespace at all passes whole and translate_text's token-window guard
+    rejects it with 413."""
     paragraphs = _keep_split(text, SEPARATORS[0])
     if len(paragraphs) > 1:
         return [chunk for paragraph in paragraphs for chunk in _split_paragraph(paragraph, limit)]
@@ -74,8 +76,30 @@ def _split_mid(text, limit):
         return [text]
     parts = _keep_split(text, SEPARATORS[3])
     if len(parts) <= 1:
+        return _split_ws(text, limit)
+    return _pack(parts, limit, _split_ws)
+
+
+def _split_ws(text, limit):
+    """Bisect at the whitespace nearest the middle until every piece fits.
+    The cut sits right after a whitespace, so no word is ever cut in half,
+    and left+right equals the input, so reassembly stays byte-exact. A piece
+    with no whitespace at all returns whole: the token-window guard then
+    rejects it with 413 rather than inventing a mid-word cut."""
+    if len(text) <= limit:
         return [text]
-    return _pack(parts, limit)
+    mid = len(text) // 2
+    cut = None
+    for index, char in enumerate(text):
+        if char.isspace():
+            candidate = index + 1
+            if candidate >= len(text):
+                continue
+            if cut is None or abs(candidate - mid) < abs(cut - mid):
+                cut = candidate
+    if cut is None:
+        return [text]
+    return _split_ws(text[:cut], limit) + _split_ws(text[cut:], limit)
 
 
 def _pack(units, limit, descend=None):

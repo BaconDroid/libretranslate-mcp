@@ -109,13 +109,15 @@ def test_split_never_cuts_a_word_in_half():
     assert chunks == [text], "text with no punctuation at all must pass whole - never mid-word"
 
 
-def test_split_passes_unpunctuated_lines_whole():
+def test_split_bisects_unpunctuated_text_until_it_fits():
     line = "A very long line with no sentence ending and many words inside it " * 40
     text = line + "\n" + line + "\n"
     chunks = mt_lt_shim.split_for_translation(text)
     assert "".join(chunks) == text, "chunks must reassemble the input exactly"
-    assert len(chunks) == 2, f"one chunk per unpunctuated line, got {len(chunks)}"
-    assert all(chunk.strip() == line.strip() for chunk in chunks), "lines must stay whole"
+    assert len(chunks) > 2, f"unpunctuated text with spaces must be bisected, got {len(chunks)}"
+    assert all(len(chunk) <= mt_lt_shim.CHUNK_CHARS for chunk in chunks), "bisection must run until every piece fits"
+    for index, chunk in enumerate(chunks[:-1]):
+        assert chunk[-1].isspace(), f"chunk {index} must be cut right after whitespace: {chunk[-20:]!r}"
 
 
 def test_split_honours_paragraph_breaks_even_when_short():
