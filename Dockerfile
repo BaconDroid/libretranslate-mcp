@@ -6,11 +6,11 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends curl xz-utils \
  && cd /tmp \
  && curl -fsSL https://nodejs.org/dist/v22.14.0/SHASUMS256.txt -o SHASUMS256.txt \
- && curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz -o node.tar.xz \
+ && curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz -o node-v22.14.0-linux-x64.tar.xz \
  && grep "node-v22.14.0-linux-x64.tar.xz" SHASUMS256.txt | sha256sum -c - \
- && tar -xJ -C /usr/local --strip-components=1 -f node.tar.xz \
+ && tar -xJ -C /usr/local --strip-components=1 -f node-v22.14.0-linux-x64.tar.xz \
  && cd / \
- && rm -f /tmp/node.tar.xz /tmp/SHASUMS256.txt \
+ && rm -f /tmp/node-v22.14.0-linux-x64.tar.xz /tmp/SHASUMS256.txt \
  && apt-get purge -y curl xz-utils \
  && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
