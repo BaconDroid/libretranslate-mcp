@@ -59,15 +59,17 @@ test("responseWith drops the stale length and encoding headers", () => {
   assert.equal(rebuilt.status, 200);
 });
 
-test("splitSegments protects fenced blocks and inline code", () => {
-  const text = "Avant\n```js\nconst a = 1;\n```\nMilieu `inline_code` fin";
+test("splitSegments protects fenced blocks, inline code and table rows", () => {
+  const text = "Avant\n```js\nconst a = 1;\n```\nMilieu `inline_code` fin\n| a | b |\n| - | - |";
   const segments = splitSegments(text);
   assert.deepEqual(
     segments.map((s) => s.kind),
-    ["text", "code", "text", "code", "text"],
+    ["text", "protected", "text", "protected", "text", "protected", "text", "protected"],
   );
   assert.equal(segments[1].value, "```js\nconst a = 1;\n```");
   assert.equal(segments[3].value, "`inline_code`");
+  assert.equal(segments[5].value, "| a | b |");
+  assert.equal(segments[7].value, "| - | - |");
 });
 
 test("translateSegments never sends a code span to the translator", async () => {
@@ -92,4 +94,16 @@ test("translateSegments returns code-only text unchanged", async () => {
   });
   assert.equal(out, text);
   assert.equal(called, false);
+});
+
+test("translateSegments keeps one failing fragment instead of cancelling the rest", async () => {
+  const text = "First prose fragment here. `keep` Second prose fragment here.";
+  let seen = 0;
+  const out = await translateSegments(text, 3, async () => {
+    seen += 1;
+    if (seen === 1) throw new Error("HTTP 400 unable to detect");
+    return "DEUXIEME";
+  });
+  assert.match(out, /First prose fragment here\./, "the failed fragment is kept verbatim");
+  assert.match(out, /DEUXIEME/, "the next fragment is still translated");
 });

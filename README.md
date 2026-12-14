@@ -295,7 +295,7 @@ byte-identical. Slash commands, bare URLs and non-letters are skipped.
 | The assistant's replies | — | translated |
 | Tool-call deltas (the assistant's commands) | — | **never touched** |
 | Reasoning / thinking deltas | — | **never touched** |
-| Code blocks and inline code | — | **never sent to the engine** |
+| Code blocks, inline code and table rows | — | **never sent to the engine** |
 | Subagent sessions (prompt and reply) | **skipped** | **skipped** |
 | Title, compaction, `generate` requests | — | **skipped** |
 
@@ -307,6 +307,11 @@ re-emitted once. It short-circuits when the detected language already matches
 Provider support is OpenAI-shaped SSE (`choices[0].delta.content`). Anything
 else - a non-SSE body, a missing `content`, an unknown shape - passes through
 byte-identical, and so does the whole stream if a call fails.
+
+A fragment the engine refuses (it answers `400` when the language cannot be
+detected) is kept verbatim and the remaining fragments are still translated: one
+bad fragment must not cancel the reply. Observed live before this rule existed -
+a single `400` left a whole reply untranslated.
 
 ## Project layout
 
