@@ -24,7 +24,7 @@
     "start:stdio": "TRANSPORT=stdio node dist/index.js",
     "start:http": "TRANSPORT=http node dist/index.js",
     "clean": "rm -rf dist",
-    "test:plugin": "node --test plugin/server.test.mjs"
+    "test:plugin": "node --test plugin/*.test.mjs"
   },
   "keywords": [
     "mcp",

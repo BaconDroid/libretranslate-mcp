@@ -276,7 +276,9 @@ enabled.
 | `url` | `http://127.0.0.1:8787` | this server's plain-JSON face |
 | `target` | `en` | |
 | `timeoutMs` | `5000` | |
-| `minChars` | `12` | shorter prompts are never sent |
+| `minChars` | `12` | shorter texts are never sent |
+| `responseEnabled` | `false` | the assistant-side leg, independent of `enabled` |
+| `responseTarget` | `fr` | language the reply is translated into |
 
 Fail-open: any error, timeout, or unexpected body leaves the prompt
 byte-identical. Slash commands, bare URLs and non-letters are skipped.
@@ -285,12 +287,26 @@ byte-identical. Slash commands, bare URLs and non-letters are skipped.
 { "plugins": [{ "package": "/path/to/libretranslate-mcp/plugin", "options": { "enabled": true } }] }
 ```
 
-**The response leg is not implemented.** On OpenCode v2 the plugin API exposes
-`session.hook` domains only (`prompt`, `context`, `compaction`, `generate`,
-`title`, `model.request`, `http.request`, `http.response`, `retry`); the V1
-`experimental.text.complete` / `chat.message` hooks are absent from the v2
-runtime. Translating the assistant's reply therefore needs raw provider response
-rewriting (`http.response`), which is provider-specific and buffers the stream.
+### What each leg is allowed to touch
+
+| Surface | Prompt leg | Response leg |
+|---|---|---|
+| The user's messages | translated | — |
+| The assistant's replies | — | translated |
+| Tool-call deltas (the assistant's commands) | — | **never touched** |
+| Reasoning / thinking deltas | — | **never touched** |
+| Code blocks and inline code | — | **never sent to the engine** |
+| Subagent sessions (prompt and reply) | **skipped** | **skipped** |
+| Title, compaction, `generate` requests | — | **skipped** |
+
+The response leg reads the provider stream (`http.response`), so **the reply no
+longer streams token by token**: the whole body is buffered, translated and
+re-emitted once. It short-circuits when the detected language already matches
+`responseTarget`, which is the normal case for a French reply.
+
+Provider support is OpenAI-shaped SSE (`choices[0].delta.content`). Anything
+else - a non-SSE body, a missing `content`, an unknown shape - passes through
+byte-identical, and so does the whole stream if a call fails.
 
 ## Project layout
 
@@ -314,8 +330,10 @@ shim/
   tests/test_shim.py           contract tests (no model download)
   Dockerfile.engine            engine-only image for the split topology
 plugin/
-  server.js                    OpenCode prompt-leg plugin (fail-open)
-  server.test.mjs              node --test suite for the plugin
+  server.js                    OpenCode plugin, both legs (fail-open)
+  sse.js                       provider-SSE rewrite: text only, tool calls intact
+  segments.js                  code spans protected from the engine
+  *.test.mjs                   node --test suites (30 cases)
 tsconfig.json
 Dockerfile                     combined image: MCP + engine shim
 entrypoint-mcp.sh              standalone-MCP container entrypoint (split topology)

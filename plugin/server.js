@@ -1,12 +1,16 @@
 /**
- * libretranslate-prompt: the prompt leg of the translation pipeline.
+ * Both legs of the translation pipeline: `prompt` rewrites the user's text at
+ * admission, `http.response` rewrites the assistant's text in the provider
+ * stream. Both call this repo's HTTP face, not the engine - the engine listens
+ * on the container's loopback and is unreachable here.
  *
- * Calls this repo's `POST /translate` on the MCP server rather than the engine:
- * the engine listens on the container's loopback and is unreachable from the
- * host. Fail-open is the contract - any error, timeout, or unexpected shape
- * leaves the prompt byte-identical, because a stage that can block a message is
- * worse than no stage.
+ * Only human-visible text crosses either leg: tool-call deltas, reasoning
+ * deltas, code spans and subagent sessions are excluded by construction.
+ * Fail-open is the contract - any error leaves the original bytes untouched.
  */
+
+import { collectContent, rewriteSse, responseWith } from "./sse.js";
+import { translateSegments } from "./segments.js";
 
 const DEFAULTS = {
   enabled: false,
@@ -14,7 +18,11 @@ const DEFAULTS = {
   target: "en",
   timeoutMs: 5000,
   minChars: 12,
+  responseEnabled: false,
+  responseTarget: "fr",
 };
+
+const MAX_PARENT_LOOKUPS = 500;
 
 function isTranslatable(text, minChars) {
   if (typeof text !== "string") return false;
@@ -33,45 +41,89 @@ function readPositiveInt(value, fallback) {
   return Math.floor(parsed);
 }
 
+function readFlag(action, backoff) {
+  if (typeof action === "boolean") return action;
+  return (backoff ?? "").trim() === "1";
+}
+
 /** Precedence: explicit options, then environment, then defaults. */
 function readConfig(options) {
   const raw = options ?? {};
   const env = process.env;
-  const enabled =
-    typeof raw["enabled"] === "boolean"
-      ? raw["enabled"]
-      : (env["LIBRETRANSLATE_PLUGIN_ENABLED"] ?? "").trim() === "1";
-  const url = String(raw["url"] ?? env["LIBRETRANSLATE_PLUGIN_URL"] ?? DEFAULTS.url).replace(/\/+$/, "");
-  const target = String(raw["target"] ?? env["LIBRETRANSLATE_PLUGIN_TARGET"] ?? DEFAULTS.target);
-  const timeoutMs = readPositiveInt(raw["timeoutMs"] ?? env["LIBRETRANSLATE_PLUGIN_TIMEOUT_MS"], DEFAULTS.timeoutMs);
-  const minChars = readPositiveInt(raw["minChars"] ?? env["LIBRETRANSLATE_PLUGIN_MIN_CHARS"], DEFAULTS.minChars);
-  return { enabled, url, target, timeoutMs, minChars };
+  return {
+    enabled: readFlag(raw["enabled"], env["LIBRETRANSLATE_PLUGIN_ENABLED"]),
+    url: String(raw["url"] ?? env["LIBRETRANSLATE_PLUGIN_URL"] ?? DEFAULTS.url).replace(/\/+$/, ""),
+    target: String(raw["target"] ?? env["LIBRETRANSLATE_PLUGIN_TARGET"] ?? DEFAULTS.target),
+    timeoutMs: readPositiveInt(raw["timeoutMs"] ?? env["LIBRETRANSLATE_PLUGIN_TIMEOUT_MS"], DEFAULTS.timeoutMs),
+    minChars: readPositiveInt(raw["minChars"] ?? env["LIBRETRANSLATE_PLUGIN_MIN_CHARS"], DEFAULTS.minChars),
+    responseEnabled: readFlag(raw["responseEnabled"], env["LIBRETRANSLATE_PLUGIN_RESPONSE_ENABLED"]),
+    responseTarget: String(
+      raw["responseTarget"] ?? env["LIBRETRANSLATE_PLUGIN_RESPONSE_TARGET"] ?? DEFAULTS.responseTarget,
+    ),
+  };
+}
+
+async function postJson(url, payload, config, fetchImpl) {
+  const response = await fetchImpl(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(config.timeoutMs),
+  });
+  const bodyText = await response.text();
+  if (!response.ok) {
+    throw new Error(`${url} failed: HTTP ${response.status} - ${bodyText.slice(0, 200)}`);
+  }
+  try {
+    return JSON.parse(bodyText);
+  } catch {
+    throw new Error(`${url} returned non-JSON: ${bodyText.slice(0, 200)}`);
+  }
 }
 
 /** Throws on any failure; the caller decides what a failure means. */
 async function translateText(text, config, fetchImpl) {
-  const response = await fetchImpl(`${config.url}/translate`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ q: text, source: "auto", target: config.target, format: "text" }),
-    signal: AbortSignal.timeout(config.timeoutMs),
-  });
-
-  const bodyText = await response.text();
-  if (!response.ok) {
-    throw new Error(`POST /translate failed: HTTP ${response.status} - ${bodyText.slice(0, 200)}`);
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(bodyText);
-  } catch {
-    throw new Error(`POST /translate returned non-JSON: ${bodyText.slice(0, 200)}`);
-  }
+  const parsed = await postJson(
+    `${config.url}/translate`,
+    { q: text, source: "auto", target: config.target, format: "text" },
+    config,
+    fetchImpl,
+  );
   const translated = parsed?.translatedText;
   if (typeof translated !== "string") {
-    throw new Error(`POST /translate returned no translatedText: ${bodyText.slice(0, 200)}`);
+    throw new Error(`POST /translate returned no translatedText: ${JSON.stringify(parsed).slice(0, 200)}`);
   }
   return translated;
+}
+
+async function detectLanguage(text, config, fetchImpl) {
+  const parsed = await postJson(`${config.url}/detect`, { q: text }, config, fetchImpl);
+  const first = Array.isArray(parsed?.detections) ? parsed.detections[0] : undefined;
+  return typeof first?.language === "string" ? first.language : null;
+}
+
+/**
+ * A subagent session carries a parent: its prompts and replies are internal,
+ * not messages between the user and the assistant. A failed lookup counts as
+ * an orchestrator so a session is never silently skipped.
+ */
+async function isChildSession(ctx, cache, sessionID) {
+  let known = cache.get(sessionID);
+  if (!known) {
+    known = (async () => {
+      if (typeof ctx.session?.get !== "function") return false;
+      try {
+        const info = await ctx.session.get({ sessionID });
+        const parentID = info?.parentID;
+        return typeof parentID === "string" && parentID.length > 0;
+      } catch {
+        return false;
+      }
+    })();
+    cache.set(sessionID, known);
+    if (cache.size > MAX_PARENT_LOOKUPS) cache.delete(cache.keys().next().value);
+  }
+  return known;
 }
 
 const plugin = {
@@ -79,31 +131,80 @@ const plugin = {
 
   async setup(ctx) {
     const config = readConfig(ctx.options);
-    if (!config.enabled) {
-      console.error("[libretranslate-prompt] disabled (set options.enabled or LIBRETRANSLATE_PLUGIN_ENABLED=1)");
+    const fetchImpl = typeof ctx.fetch === "function" ? ctx.fetch : fetch;
+    const parents = new Map();
+
+    if (!config.enabled && !config.responseEnabled) {
+      console.error("[libretranslate-prompt] disabled (set options.enabled / options.responseEnabled)");
       return;
     }
 
-    const fetchImpl = typeof ctx.fetch === "function" ? ctx.fetch : fetch;
-    console.error(
-      `[libretranslate-prompt] enabled: ${config.url} -> ${config.target} ` +
-        `(timeout ${config.timeoutMs} ms, min ${config.minChars} chars)`,
-    );
+    if (config.enabled) {
+      console.error(
+        `[libretranslate-prompt] prompt leg: ${config.url} -> ${config.target} ` +
+          `(timeout ${config.timeoutMs} ms, min ${config.minChars} chars)`,
+      );
+      await ctx.session.hook("prompt", async (event) => {
+        const original = event.prompt?.text;
+        if (!isTranslatable(original, config.minChars)) return;
+        if (await isChildSession(ctx, parents, event.sessionID)) return;
+        try {
+          const translated = await translateText(original, config, fetchImpl);
+          if (translated.trim().length === 0 || translated === original) return;
+          event.prompt.text = translated;
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          console.error(`[libretranslate-prompt] prompt skipped, left untouched: ${message}`);
+        }
+      });
+    }
 
-    await ctx.session.hook("prompt", async (event) => {
-      const original = event.prompt?.text;
-      if (!isTranslatable(original, config.minChars)) return;
-      try {
-        const translated = await translateText(original, config, fetchImpl);
-        if (translated.trim().length === 0 || translated === original) return;
-        event.prompt.text = translated;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        console.error(`[libretranslate-prompt] skipped, prompt left untouched: ${message}`);
-      }
-    });
+    if (config.responseEnabled) {
+      console.error(
+        `[libretranslate-prompt] response leg: ${config.url} -> ${config.responseTarget} ` +
+          `(timeout ${config.timeoutMs} ms, code spans protected)`,
+      );
+      await ctx.session.hook("http.response", async (event) => {
+        if (event.kind !== "primary") return;
+        if (await isChildSession(ctx, parents, event.sessionID)) return;
+        const original = event.response;
+        const contentType = original.headers.get("content-type") ?? "";
+        if (!contentType.includes("text/event-stream")) return;
+
+        let bodyText;
+        try {
+          bodyText = await original.text();
+        } catch {
+          return;
+        }
+
+        try {
+          const { text } = collectContent(bodyText);
+          if (!isTranslatable(text, config.minChars)) {
+            event.response = responseWith(original, bodyText);
+            return;
+          }
+          const detected = await detectLanguage(text, config, fetchImpl);
+          if (detected === null || detected === config.responseTarget) {
+            event.response = responseWith(original, bodyText);
+            return;
+          }
+          const translated = await translateSegments(text, config.minChars, (segment) =>
+            translateText(segment, { ...config, target: config.responseTarget }, fetchImpl),
+          );
+          event.response =
+            translated === text
+              ? responseWith(original, bodyText)
+              : responseWith(original, rewriteSse(bodyText, translated));
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          console.error(`[libretranslate-prompt] response skipped, left untouched: ${message}`);
+          event.response = responseWith(original, bodyText);
+        }
+      });
+    }
   },
 };
 
 export default plugin;
-export { isTranslatable, readConfig, translateText };
+export { isTranslatable, readConfig, translateText, detectLanguage, isChildSession };
