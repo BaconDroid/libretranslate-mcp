@@ -103,20 +103,19 @@ def test_split_mid_punctuation_beats_word_split():
         assert chunk.rstrip().endswith(","), f"chunk {index} must end on a comma: {chunk[-20:]!r}"
 
 
-def test_split_word_split_still_last_resort():
+def test_split_never_cuts_a_word_in_half():
     text = "x" * 4000
     chunks = mt_lt_shim.split_for_translation(text)
-    assert "".join(chunks) == text, "monster word must reassemble exactly"
-    assert len(chunks) == 3, f"expected 3 chunks of <=1500, got {[len(c) for c in chunks]}"
+    assert chunks == [text], "text with no punctuation at all must pass whole - never mid-word"
 
 
-def test_split_descends_to_word_split_when_no_boundary_fits():
+def test_split_passes_unpunctuated_lines_whole():
     line = "A very long line with no sentence ending and many words inside it " * 40
     text = line + "\n" + line + "\n"
     chunks = mt_lt_shim.split_for_translation(text)
     assert "".join(chunks) == text, "chunks must reassemble the input exactly"
-    assert len(chunks) >= 3, f"two oversized lines must produce several chunks, got {len(chunks)}"
-    assert all(len(chunk) <= mt_lt_shim.CHUNK_CHARS for chunk in chunks), "every chunk must respect the limit"
+    assert len(chunks) == 2, f"one chunk per unpunctuated line, got {len(chunks)}"
+    assert all(chunk.strip() == line.strip() for chunk in chunks), "lines must stay whole"
 
 
 def test_split_respects_line_breaks():
@@ -154,11 +153,12 @@ def test_split_treats_end_of_text_as_a_boundary():
     assert chunks[-1].endswith("."), "the final fragment must keep its ending"
 
 
-def test_split_handles_unsplittable_word():
-    text = "x" * 4000
+def test_split_respects_limit_when_punctuation_exists():
+    text = ("A sentence with plenty of punctuation, clauses, and lists; "
+            "it keeps going, clause after clause, until it is long. " * 40)
     chunks = mt_lt_shim.split_for_translation(text)
-    assert "".join(chunks) == text, "monster word must reassemble exactly"
-    assert len(chunks) == 3, f"expected 3 chunks of <=1500, got {[len(c) for c in chunks]}"
+    assert "".join(chunks) == text, "chunks must reassemble the input exactly"
+    assert len(chunks) > 1, "punctuated text above the limit must split"
     assert all(len(chunk) <= mt_lt_shim.CHUNK_CHARS for chunk in chunks), "every chunk must respect the limit"
 
 

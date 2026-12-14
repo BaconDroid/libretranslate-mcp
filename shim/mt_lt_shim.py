@@ -38,10 +38,11 @@ app = Flask(__name__)
 
 
 def split_for_translation(text, limit=CHUNK_CHARS):
-    """Each paragraph, then line, then sentence run becomes a chunk: only an
-    oversized unit descends to the next level - paragraph, line, sentence,
-    mid-sentence punctuation, then word split. Delimiters stay at chunk ends,
-    so translate_long keeps them."""
+    """Split by separator priority - paragraph, line, sentence, mid-sentence
+    punctuation - so a chunk boundary lands on the coarsest boundary available
+    and only an oversized unit descends to the next level. No mid-word cuts:
+    a segment with no punctuation at all passes whole, and translate_text's
+    token-window guard rejects it with 413 when it cannot be translated."""
     if len(text) <= limit:
         return [text]
     paragraphs = _keep_split(text, SEPARATORS[0])
@@ -73,11 +74,11 @@ def _split_mid(text, limit):
         return [text]
     parts = _keep_split(text, SEPARATORS[3])
     if len(parts) <= 1:
-        return _hard_split(text, limit)
-    return _pack(parts, limit, _hard_split)
+        return [text]
+    return _pack(parts, limit)
 
 
-def _pack(units, limit, split_oversized):
+def _pack(units, limit, descend=None):
     chunks = []
     current = ""
     for unit in units:
@@ -85,7 +86,7 @@ def _pack(units, limit, split_oversized):
             if current:
                 chunks.append(current)
                 current = ""
-            chunks.extend(split_oversized(unit, limit))
+            chunks.extend(descend(unit, limit) if descend else [unit])
         elif len(current) + len(unit) <= limit:
             current += unit
         else:
@@ -107,20 +108,6 @@ def _keep_split(text, separator):
         pieces.append(text[start:])
     return pieces
 
-
-def _hard_split(text, limit):
-    chunks = []
-    rest = text
-    while rest:
-        if len(rest) <= limit:
-            chunks.append(rest)
-            break
-        cut = rest.rfind(" ", 0, limit + 1)
-        if cut <= 0:
-            cut = limit
-        chunks.append(rest[:cut])
-        rest = rest[cut:]
-    return chunks
 
 
 _engine = None
