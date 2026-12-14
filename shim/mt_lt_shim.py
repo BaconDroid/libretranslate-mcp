@@ -241,7 +241,7 @@ def detect():
     body = request.get_json(silent=True) or {}
     raw = body.get("q")
     if not isinstance(raw, (str, list)):
-        return jsonify({"error": "q must be a string or a list of strings"}), 400
+        return jsonify({"error": "q must be a string or a list"}), 400
     items = raw if isinstance(raw, list) else [raw]
     results = []
     for item in items:
