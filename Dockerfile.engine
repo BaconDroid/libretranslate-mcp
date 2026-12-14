@@ -1,0 +1,13 @@
+FROM python:3.11-slim
+
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch \
+ && pip install --no-cache-dir flask langdetect transformers sentencepiece sacremoses
+
+COPY mt_lt_shim.py /app/mt_lt_shim.py
+
+ENV ENGINE=opus \
+    HF_HOME=/models \
+    BIND=0.0.0.0
+
+EXPOSE 5000
+CMD ["python", "/app/mt_lt_shim.py", "5000"]
