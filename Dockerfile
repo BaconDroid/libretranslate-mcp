@@ -1,17 +1,24 @@
-FROM ghcr.io/bacondroid/libretranslate-mcp:latest AS mcp
+FROM ghcr.io/bacondroid/libretranslate-mcp@sha256:be62a2de31290570a02a61ac08eba5f6a19b5b71c9aa01ee380e25d859a19fbc AS mcp
 
 FROM python:3.11-slim
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends curl xz-utils \
- && curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz \
-    | tar -xJ -C /usr/local --strip-components=1 \
+ && cd /tmp \
+ && curl -fsSL https://nodejs.org/dist/v22.14.0/SHASUMS256.txt -o SHASUMS256.txt \
+ && curl -fsSL https://nodejs.org/dist/v22.14.0/node-v22.14.0-linux-x64.tar.xz -o node.tar.xz \
+ && grep "node-v22.14.0-linux-x64.tar.xz" SHASUMS256.txt | sha256sum -c - \
+ && tar -xJ -C /usr/local --strip-components=1 -f node.tar.xz \
+ && cd / \
+ && rm -f /tmp/node.tar.xz /tmp/SHASUMS256.txt \
  && apt-get purge -y curl xz-utils \
  && apt-get autoremove -y \
  && rm -rf /var/lib/apt/lists/*
 
-RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch \
- && pip install --no-cache-dir flask langdetect transformers sentencepiece sacremoses
+COPY requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu torch==2.15.0+cpu \
+ && pip install --no-cache-dir -r /tmp/requirements.txt \
+ && rm -f /tmp/requirements.txt
 
 COPY --from=mcp /app/dist /app/dist
 COPY --from=mcp /app/node_modules /app/node_modules
@@ -29,4 +36,6 @@ ENV ENGINE=opus \
     PORT=8787
 
 EXPOSE 8787
+HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
+  CMD node -e "Promise.all([fetch('http://127.0.0.1:8787/health'),fetch('http://127.0.0.1:5000/languages')]).then(rs=>{if(rs.some(r=>!r.ok))process.exit(1)}).catch(()=>process.exit(1))"
 ENTRYPOINT ["/app/entrypoint-combined.sh"]
