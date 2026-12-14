@@ -22,6 +22,8 @@ const DEFAULTS = {
   responseTarget: "fr",
   source: "auto",
   responseSource: "auto",
+  fallbackSource: "",
+  responseFallbackSource: "",
 };
 
 const MAX_PARENT_LOOKUPS = 500;
@@ -64,10 +66,17 @@ function readConfig(options) {
     ),
     source: String(raw["source"] ?? env["LIBRETRANSLATE_PLUGIN_SOURCE"] ?? DEFAULTS.source),
     responseSource: String(raw["responseSource"] ?? env["LIBRETRANSLATE_PLUGIN_RESPONSE_SOURCE"] ?? DEFAULTS.responseSource),
+    fallbackSource: String(raw["fallbackSource"] ?? env["LIBRETRANSLATE_PLUGIN_FALLBACK_SOURCE"] ?? DEFAULTS.fallbackSource),
+    responseFallbackSource: String(
+      raw["responseFallbackSource"] ?? env["LIBRETRANSLATE_PLUGIN_RESPONSE_FALLBACK_SOURCE"] ?? DEFAULTS.responseFallbackSource,
+    ),
   };
 }
 
 async function postJson(url, payload, config, fetchImpl) {
+  if (config.deadline !== undefined && Date.now() > config.deadline) {
+    throw new Error("leg deadline exceeded; the remaining fragments stay as they are");
+  }
   const response = await fetchImpl(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
@@ -163,12 +172,13 @@ const plugin = {
           `(timeout ${config.timeoutMs} ms, min ${config.minChars} chars)`,
       );
       await ctx.session.hook("prompt", async (event) => {
+        const deadline = Date.now() + config.timeoutMs;
         const original = event.prompt?.text;
         if (!isTranslatable(original, config.minChars)) return;
         if (await isChildSession(ctx, parents, event.sessionID)) return;
         try {
           const translated = await translateSegments(original, config.minChars, (segment) =>
-            translateWithFallback(segment, config, fetchImpl, config.responseTarget),
+            translateWithFallback(segment, { ...config, deadline }, fetchImpl, config.fallbackSource),
           );
           if (translated.trim().length === 0 || translated === original) return;
           event.prompt.text = translated;
@@ -186,6 +196,7 @@ const plugin = {
       );
       await ctx.session.hook("http.response", async (event) => {
         if (event.kind !== "primary") return;
+        const deadline = Date.now() + config.timeoutMs;
         if (await isChildSession(ctx, parents, event.sessionID)) return;
         const original = event.response;
         const contentType = original.headers.get("content-type") ?? "";
@@ -206,7 +217,7 @@ const plugin = {
           }
           const forced = config.responseSource !== "auto" && config.responseSource.length > 0;
           if (!forced) {
-            const detected = await detectLanguage(text, config, fetchImpl);
+              const detected = await detectLanguage(text, { ...config, deadline }, fetchImpl);
             if (detected === null || detected === config.responseTarget) {
               event.response = responseWith(original, bodyText);
               return;
@@ -215,9 +226,9 @@ const plugin = {
           const translated = await translateSegments(text, config.minChars, (segment) =>
             translateWithFallback(
               segment,
-              { ...config, source: config.responseSource, target: config.responseTarget },
+              { ...config, source: config.responseSource, target: config.responseTarget, deadline },
               fetchImpl,
-              config.target,
+              config.responseFallbackSource,
             ),
           );
           event.response =

@@ -33,9 +33,13 @@ test("rewriteSse replaces the text once and keeps every tool-call chunk", () => 
   );
   const out = rewriteSse(sse, "Bonjour le monde");
 
-  const contentChunks = out.split("\n").filter((line) => line.includes('"content"'));
-  assert.equal(contentChunks.length, 1, "exactly one content chunk remains");
-  assert.match(contentChunks[0], /Bonjour le monde/);
+  const withText = out
+    .split("\n")
+    .filter((line) => line.startsWith("data: {"))
+    .map((line) => JSON.parse(line.slice(5)))
+    .filter((chunk) => (chunk.choices[0].delta.content ?? "") !== "");
+  assert.equal(withText.length, 1, "exactly one chunk carries text");
+  assert.equal(withText[0].choices[0].delta.content, "Bonjour le monde");
   assert.match(out, /"name":"read"/, "tool call survives");
   assert.match(out, /"arguments":"\{\\"path\\":\\"a\\"}"/, "tool arguments untouched");
   assert.match(out, /\[DONE\]/);
@@ -64,12 +68,11 @@ test("splitSegments protects fenced blocks, inline code and table rows", () => {
   const segments = splitSegments(text);
   assert.deepEqual(
     segments.map((s) => s.kind),
-    ["text", "protected", "text", "protected", "text", "protected", "text", "protected"],
+    ["text", "protected", "text", "protected", "text", "protected"],
   );
-  assert.equal(segments[1].value, "```js\nconst a = 1;\n```");
+  assert.equal(segments[1].value, "```js\nconst a = 1;\n```\n");
   assert.equal(segments[3].value, "`inline_code`");
-  assert.equal(segments[5].value, "| a | b |");
-  assert.equal(segments[7].value, "| - | - |");
+  assert.equal(segments[5].value, "| a | b |\n| - | - |");
 });
 
 test("translateSegments never sends a code span to the translator", async () => {
@@ -120,6 +123,47 @@ test("translateSegments never sends an indented block to the translator", async 
   assert.equal(seen.some((s) => s.includes("key: value")), false);
   assert.match(out, /key: value/, "the block is byte-identical");
   assert.match(out, /MA CONFIG/);
+});
+
+test("a fence containing an inner fence stays one protected block", () => {
+  const text = 'Intro prose here.\n```js\nconst s = "```";\nlet longIdentifierName = compute();\n```\nOutro prose.';
+  const segments = splitSegments(text);
+  const blocks = segments.filter((s) => s.kind === "protected");
+  assert.equal(blocks.length, 1);
+  assert.match(blocks[0].value, /let longIdentifierName = compute\(\);/);
+  assert.equal(segments[segments.length - 1].kind, "text", "trailing prose is still prose");
+});
+
+test("an unclosed fence protects to the end of the text", () => {
+  const segments = splitSegments("Voici\n```js\nconst aVeryLongIdentifierName = compute();\n");
+  assert.equal(segments[0].kind, "text");
+  assert.equal(segments[1].kind, "protected");
+  assert.match(segments[1].value, /aVeryLongIdentifierName/);
+});
+
+test("a tab-indented block is protected like a space-indented one", () => {
+  const segments = splitSegments("Config :\n\n\tkey: value\n\tother: thing\n\nFin.");
+  const block = segments.find((s) => s.kind === "protected");
+  assert.ok(block, "tab indentation counts as four columns");
+  assert.match(block.value, /\tkey: value/);
+});
+
+test("a GFM table without outer pipes is protected", () => {
+  const segments = splitSegments("Intro\n\na | b\n- | -\nc | d\n\nOutro");
+  const block = segments.find((s) => s.kind === "protected");
+  assert.ok(block, "delimiter row found without outer pipes");
+  assert.equal(block.value, "a | b\n- | -\nc | d\n");
+});
+
+test("finish_reason on a later content chunk survives the rewrite", () => {
+  const sse =
+    'data: {"choices":[{"index":0,"delta":{"content":"Hello"}}]}\n\n' +
+    'data: {"choices":[{"index":0,"delta":{"content":" world"},"finish_reason":"stop"}]}\n\n' +
+    "data: [DONE]\n\n";
+  const out = rewriteSse(sse, "Bonjour le monde");
+  assert.match(out, /"finish_reason":"stop"/, "the stop reason is preserved");
+  assert.match(out, /Bonjour le monde/);
+  assert.equal((out.match(/"finish_reason":"stop"/g) ?? []).length, 1);
 });
 
 test("translateSegments keeps one failing fragment instead of cancelling the rest", async () => {

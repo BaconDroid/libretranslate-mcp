@@ -270,17 +270,22 @@ in the tool error. Call `languages` to see reality.
 legs**: `enabled` rewrites the user's text at admission, `responseEnabled`
 rewrites the assistant's reply in the provider stream. Both are off by default.
 
-| Option | Default | Notes |
-|---|---|---|
-| `enabled` | `false` | also `LIBRETRANSLATE_PLUGIN_ENABLED=1` |
-| `url` | `http://127.0.0.1:8787` | this server's plain-JSON face |
-| `target` | `en` | |
-| `timeoutMs` | `5000` | |
-| `minChars` | `12` | shorter texts are never sent |
-| `responseEnabled` | `false` | the assistant-side leg, independent of `enabled` |
-| `responseTarget` | `fr` | language the reply is translated into |
-| `source` | `auto` | prompt-leg source; anything but `auto` skips detection |
-| `responseSource` | `auto` | response-leg source; anything but `auto` skips detection |
+Every option also reads an environment variable, so a deployment that cannot
+edit the plugin block can still configure it.
+
+| Option | Env | Default | Notes |
+|---|---|---|---|
+| `enabled` | `LIBRETRANSLATE_PLUGIN_ENABLED` | `false` | prompt leg |
+| `url` | `LIBRETRANSLATE_PLUGIN_URL` | `http://127.0.0.1:8787` | this server's plain-JSON face |
+| `target` | `LIBRETRANSLATE_PLUGIN_TARGET` | `en` | |
+| `timeoutMs` | `LIBRETRANSLATE_PLUGIN_TIMEOUT_MS` | `5000` | budget for a whole leg, not per request |
+| `minChars` | `LIBRETRANSLATE_PLUGIN_MIN_CHARS` | `12` | shorter fragments are never sent |
+| `responseEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_ENABLED` | `false` | assistant leg, independent of `enabled` |
+| `responseTarget` | `LIBRETRANSLATE_PLUGIN_RESPONSE_TARGET` | `fr` | language the reply is translated into |
+| `source` | `LIBRETRANSLATE_PLUGIN_SOURCE` | `auto` | prompt-leg source; anything but `auto` skips detection |
+| `responseSource` | `LIBRETRANSLATE_PLUGIN_RESPONSE_SOURCE` | `auto` | response-leg source |
+| `fallbackSource` | `LIBRETRANSLATE_PLUGIN_FALLBACK_SOURCE` | *(unset)* | source used for one retry on the prompt leg |
+| `responseFallbackSource` | `LIBRETRANSLATE_PLUGIN_RESPONSE_FALLBACK_SOURCE` | *(unset)* | same, response leg |
 
 Forcing a source trades a ~10 ms detection for a wrong-language risk. Measured on
 the response leg: French text sent with `source: "en"` came back **reworded**
@@ -288,8 +293,11 @@ the response leg: French text sent with `source: "en"` came back **reworded**
 it byte-identical in 6 ms. Leave both at `auto` unless the traffic really is
 single-language.
 
-Fail-open: any error, timeout, or unexpected body leaves the prompt
-byte-identical. Slash commands, bare URLs and non-letters are skipped.
+Fail-open: any error, or an exhausted leg budget, leaves the text byte-identical;
+a fragment that fails keeps its own text while the others still translate. Slash
+commands, bare URLs and letter-free text are skipped. A retry only happens when
+`fallbackSource` is set, because forcing a wrong source rewords correct text
+instead of failing.
 
 ```jsonc
 { "plugins": [{ "package": "/path/to/libretranslate-mcp/plugin", "options": { "enabled": true } }] }
@@ -309,8 +317,16 @@ byte-identical. Slash commands, bare URLs and non-letters are skipped.
 | Title, compaction, `generate` requests | — | **skipped** |
 
 Code protection is shared (`segments.js`): both legs split the text and send only
-prose to the engine. Measured, the engine rewrites fences, collapses tables and
-word-translates identifiers, so none of those may cross it.
+prose to the engine. Protected: fenced blocks (including a fence inside a fence,
+and an unclosed fence to end of text), inline code, GFM table rows with or without
+outer pipes, and 4-column-indented blocks that follow a blank line. Measured, the
+engine rewrites fences, collapses tables and word-translates identifiers, so none
+of those may cross it.
+
+Not protected, and not claimed: a bare identifier inside prose, `file/path`-style
+tokens, URLs inside a sentence, and raw HTML blocks. The orchestrator's segmenter
+is responsible for those (PIPELINE-PLAN Section 6); the plugin only guarantees
+the code shapes above.
 
 Tool results and reasoning are absent from both legs by construction: they are
 neither a prompt nor assistant text.
@@ -340,7 +356,7 @@ precedes the block (the markdown rule); prose fragments shorter than `minChars`
 are never sent, so a very short trailing clause stays in its original language;
 the SSE rewrite assumes the OpenAI shape and passes anything else through.
 
-The plugin is verified by `npm run test:plugin` (38 cases: SSE rewriting with tool
+The plugin is verified by `npm run test:plugin` (44 cases: SSE rewriting with tool
 calls intact, code/table/indented-block protection, subagent exclusion, detect
 short-circuit, forced source, per-fragment fail-open and the retry path).
 
@@ -369,7 +385,7 @@ plugin/
   server.js                    OpenCode plugin, both legs (fail-open)
   sse.js                       provider-SSE rewrite: text only, tool calls intact
   segments.js                  code spans protected from the engine
-  *.test.mjs                   node --test suites (30 cases)
+  *.test.mjs                   node --test suites (44 cases)
 tsconfig.json
 Dockerfile                     combined image: MCP + engine shim
 entrypoint-mcp.sh              standalone-MCP container entrypoint (split topology)

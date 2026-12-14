@@ -59,8 +59,17 @@ export function rewriteSse(sseText, translated) {
       out.push(line);
       continue;
     }
-    if (inserted) continue;
     const choice = chunk.choices[0];
+    if (inserted) {
+      // Keep the chunk and its sibling fields (finish_reason, usage, logprobs);
+      // only the text is emptied, so exactly one content chunk survives.
+      const emptied = {
+        ...chunk,
+        choices: [{ ...choice, delta: { ...choice.delta, content: "" } }],
+      };
+      out.push(`${DATA_PREFIX} ${JSON.stringify(emptied)}\n`);
+      continue;
+    }
     const synthetic = {
       ...chunk,
       choices: [{ ...choice, delta: { ...choice.delta, content: translated } }],

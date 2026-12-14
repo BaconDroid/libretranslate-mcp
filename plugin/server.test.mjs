@@ -115,7 +115,7 @@ test("non-prose prompts are never sent to the translator", () => {
 
 test("a misdetected fragment is retried with the leg's language", async () => {
   const attempts = [];
-  const ctx = makeCtx({ enabled: true, responseTarget: "fr" }, async (url, init) => {
+  const ctx = makeCtx({ enabled: true, fallbackSource: "fr" }, async (url, init) => {
     const body = JSON.parse(init.body);
     attempts.push(body.source);
     if (body.source === "auto") {
@@ -130,6 +130,22 @@ test("a misdetected fragment is retried with the leg's language", async () => {
 
   assert.deepEqual(attempts, ["auto", "fr"], "one retry with the expected source");
   assert.equal(event.prompt.text, "Here is my config:");
+});
+
+test("an exhausted leg budget keeps the remaining fragments verbatim", async () => {
+  const ctx = makeCtx({ enabled: true, timeoutMs: 10 }, async (url, init) => {
+    const body = JSON.parse(init.body);
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    return new Response(JSON.stringify({ translatedText: `EN(${body.q.trim()})` }), { status: 200 });
+  });
+  await plugin.setup(ctx);
+
+  const event = { prompt: { text: "Premier fragment de prose ici. `x` Deuxieme fragment de prose ici." } };
+  await ctx.hooks.prompt(event);
+
+  const text = event.prompt.text;
+  assert.match(text, /Deuxieme fragment de prose ici\.$/, "the fragment past the budget is kept verbatim");
+  assert.equal((text.match(/EN\(/g) ?? []).length, 1, "only the fragment inside the budget was translated");
 });
 
 test("a forced source is not retried again", async () => {
