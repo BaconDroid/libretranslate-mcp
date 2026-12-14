@@ -118,6 +118,15 @@ def test_split_passes_unpunctuated_lines_whole():
     assert all(chunk.strip() == line.strip() for chunk in chunks), "lines must stay whole"
 
 
+def test_split_honours_paragraph_breaks_even_when_short():
+    text = "First paragraph is short.\n\nSecond paragraph is short.\n\nThird one too."
+    chunks = mt_lt_shim.split_for_translation(text)
+    assert "".join(chunks) == text, "chunks must reassemble the input exactly"
+    assert len(chunks) == 3, f"every paragraph is its own chunk so the engine cannot flatten the breaks, got {len(chunks)}"
+    assert chunks[0].endswith("\n\n"), f"trailing delimiter must stay outside the translated body: {chunks[0]!r}"
+    assert chunks[1].endswith("\n\n"), f"trailing delimiter must stay outside the translated body: {chunks[1]!r}"
+
+
 def test_split_respects_line_breaks():
     text = "Line one of this paragraph goes here.\nLine two of it goes here.\n" * 40
     chunks = mt_lt_shim.split_for_translation(text)

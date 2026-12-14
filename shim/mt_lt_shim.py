@@ -40,11 +40,11 @@ app = Flask(__name__)
 def split_for_translation(text, limit=CHUNK_CHARS):
     """Split by separator priority - paragraph, line, sentence, mid-sentence
     punctuation - so a chunk boundary lands on the coarsest boundary available
-    and only an oversized unit descends to the next level. No mid-word cuts:
-    a segment with no punctuation at all passes whole, and translate_text's
-    token-window guard rejects it with 413 when it cannot be translated."""
-    if len(text) <= limit:
-        return [text]
+    and only an oversized unit descends to the next level. Paragraph breaks
+    are honoured at every size: the engine flattens newlines inside a chunk,
+    so each paragraph is its own chunk and translate_long keeps the trailing
+    delimiter. No mid-word cuts: a segment with no punctuation at all passes
+    whole and translate_text's token-window guard rejects it with 413."""
     paragraphs = _keep_split(text, SEPARATORS[0])
     if len(paragraphs) > 1:
         return [chunk for paragraph in paragraphs for chunk in _split_paragraph(paragraph, limit)]
