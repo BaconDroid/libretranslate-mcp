@@ -266,9 +266,9 @@ in the tool error. Call `languages` to see reality.
 
 ## Prompt plugin (optional)
 
-`plugin/server.js` is an OpenCode **prompt-leg** plugin: it rewrites the user's
-text at admission so the model receives the target language. It is off unless
-enabled.
+`plugin/server.js` is an OpenCode plugin with **two independently switchable
+legs**: `enabled` rewrites the user's text at admission, `responseEnabled`
+rewrites the assistant's reply in the provider stream. Both are off by default.
 
 | Option | Default | Notes |
 |---|---|---|
@@ -301,11 +301,19 @@ byte-identical. Slash commands, bare URLs and non-letters are skipped.
 |---|---|---|
 | The user's messages | translated | — |
 | The assistant's replies | — | translated |
-| Tool-call deltas (the assistant's commands) | — | **never touched** |
-| Reasoning / thinking deltas | — | **never touched** |
-| Code blocks, inline code and table rows | — | **never sent to the engine** |
+| Tool-call deltas (the assistant's commands) | n/a | **never touched** |
+| Reasoning / thinking deltas | n/a | **never touched** |
+| Fenced code, inline code, table rows | **never sent** | **never sent** |
 | Subagent sessions (prompt and reply) | **skipped** | **skipped** |
+| Tool results (subagent output, file reads) | n/a | n/a |
 | Title, compaction, `generate` requests | — | **skipped** |
+
+Code protection is shared (`segments.js`): both legs split the text and send only
+prose to the engine. Measured, the engine rewrites fences, collapses tables and
+word-translates identifiers, so none of those may cross it.
+
+Tool results and reasoning are absent from both legs by construction: they are
+neither a prompt nor assistant text.
 
 The response leg reads the provider stream (`http.response`), so **the reply no
 longer streams token by token**: the whole body is buffered, translated and
@@ -320,6 +328,11 @@ A fragment the engine refuses (it answers `400` when the language cannot be
 detected) is kept verbatim and the remaining fragments are still translated: one
 bad fragment must not cancel the reply. Observed live before this rule existed -
 a single `400` left a whole reply untranslated.
+
+Known limits: a markdown code block indented with four spaces (no fences) is not
+recognised as code and would be translated; use fences. The plugin is verified by
+`npm run test:plugin` (33 cases: SSE rewriting, code protection, subagent
+exclusion, fail-open on every failure path).
 
 ## Project layout
 
