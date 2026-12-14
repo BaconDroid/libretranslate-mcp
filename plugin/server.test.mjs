@@ -113,6 +113,23 @@ test("non-prose prompts are never sent to the translator", () => {
   });
 });
 
+test("a pasted code block is never sent to the translator", async () => {
+  const seen = [];
+  const ctx = makeCtx({ enabled: true }, async (url, init) => {
+    const body = JSON.parse(init.body);
+    seen.push(body.q);
+    return new Response(JSON.stringify({ translatedText: `EN(${body.q.trim().slice(0, 20)})` }), { status: 200 });
+  });
+  await plugin.setup(ctx);
+
+  const original = "Voici ma config\n```yaml\nkey: value\n```\net voila.";
+  const event = { prompt: { text: original } };
+  await ctx.hooks.prompt(event);
+
+  assert.equal(seen.some((q) => q.includes("key: value")), false, "the code block never leaves the host");
+  assert.match(event.prompt.text, /key: value/, "the code block survives byte-identical");
+});
+
 test("isTranslatable accepts ordinary prose", () => {
   assert.equal(isTranslatable("Bonjour, comment vas-tu aujourd'hui ?", 12), true);
   assert.equal(isTranslatable("hello world this is prose", 12), true);

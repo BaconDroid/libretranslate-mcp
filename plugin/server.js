@@ -153,7 +153,9 @@ const plugin = {
         if (!isTranslatable(original, config.minChars)) return;
         if (await isChildSession(ctx, parents, event.sessionID)) return;
         try {
-          const translated = await translateText(original, config, fetchImpl);
+          const translated = await translateSegments(original, config.minChars, (segment) =>
+            translateText(segment, config, fetchImpl),
+          );
           if (translated.trim().length === 0 || translated === original) return;
           event.prompt.text = translated;
         } catch (error) {
