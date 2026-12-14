@@ -177,6 +177,35 @@ test("a forced responseSource skips detection and sends the source explicitly", 
   assert.match(await event.response.text(), /Voici le correctif/);
 });
 
+test("a slow stream still gets translated: the budget starts after buffering", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { responseEnabled: true, responseTarget: "fr", timeoutMs: 50 },
+    {
+      fetchImpl: routed({
+        detect: () => jsonResponse({ detections: [{ language: "en" }] }),
+        translate: (body) => {
+          seen.push(body.q);
+          return jsonResponse({ translatedText: "Bonjour le monde." });
+        },
+      }),
+    },
+  );
+  await plugin.setup(ctx);
+  const body = sseBody(chunk({ content: "Hello world, this is English." }));
+  const slow = new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+  const slowText = slow.text.bind(slow);
+  slow.text = async () => {
+    await new Promise((r) => setTimeout(r, 120));
+    return slowText();
+  };
+  const event = { kind: "primary", sessionID: "s1", response: slow };
+  await ctx.hooks["http.response"](event);
+
+  assert.equal(seen.length, 1, "translation ran even though buffering took longer than the budget");
+  assert.match(await event.response.text(), /Bonjour le monde/);
+});
+
 test("fail-open: a translator error leaves the reply untouched", async () => {
   const ctx = makeCtx(
     { responseEnabled: true, responseTarget: "fr" },

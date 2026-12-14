@@ -196,7 +196,6 @@ const plugin = {
       );
       await ctx.session.hook("http.response", async (event) => {
         if (event.kind !== "primary") return;
-        const deadline = Date.now() + config.timeoutMs;
         if (await isChildSession(ctx, parents, event.sessionID)) return;
         const original = event.response;
         const contentType = original.headers.get("content-type") ?? "";
@@ -208,6 +207,11 @@ const plugin = {
         } catch {
           return;
         }
+
+        // The budget covers the translation work, not the model's generation:
+        // reading the stream above already took as long as the model took, so a
+        // deadline taken at hook entry is always expired by now.
+        const deadline = Date.now() + config.timeoutMs;
 
         try {
           const { text } = collectContent(bodyText);
