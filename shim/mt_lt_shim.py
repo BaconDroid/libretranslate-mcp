@@ -30,42 +30,68 @@ CHUNK_CHARS = 1500
 SEPARATORS = (
     re.compile(r"\n\n"),
     re.compile(r"\n"),
-    re.compile(r"[.!?…](?:\s+|$)"),
+    re.compile(r"[.!?\u2026](?:\s+|$)"),
+    re.compile(r"[,;:\u2013\u2014](?:\s+|$)"),
 )
 
 app = Flask(__name__)
 
 
 def split_for_translation(text, limit=CHUNK_CHARS):
-    """Split by separator priority - paragraph break, then line break, then
-    sentence end - so a chunk boundary lands on the coarsest boundary available
-    and only an oversized piece descends to the next level. Whitespace stays
-    inside the pieces, so rejoining the chunks reproduces the input exactly."""
-    return _split_at(text, 0, limit)
-
-
-def _split_at(text, level, limit):
+    """Each paragraph, then line, then sentence run becomes a chunk: only an
+    oversized unit descends to the next level - paragraph, line, sentence,
+    mid-sentence punctuation, then word split. Delimiters stay at chunk ends,
+    so translate_long keeps them."""
     if len(text) <= limit:
         return [text]
-    if level == len(SEPARATORS):
+    paragraphs = _keep_split(text, SEPARATORS[0])
+    if len(paragraphs) > 1:
+        return [chunk for paragraph in paragraphs for chunk in _split_paragraph(paragraph, limit)]
+    return _split_paragraph(text, limit)
+
+
+def _split_paragraph(paragraph, limit):
+    if len(paragraph) <= limit:
+        return [paragraph]
+    lines = _keep_split(paragraph, SEPARATORS[1])
+    if len(lines) > 1:
+        return [chunk for line in lines for chunk in _split_line(line, limit)]
+    return _split_line(paragraph, limit)
+
+
+def _split_line(line, limit):
+    if len(line) <= limit:
+        return [line]
+    sentences = _keep_split(line, SEPARATORS[2])
+    if len(sentences) <= 1:
+        return _split_mid(line, limit)
+    return _pack(sentences, limit, _split_mid)
+
+
+def _split_mid(text, limit):
+    if len(text) <= limit:
+        return [text]
+    parts = _keep_split(text, SEPARATORS[3])
+    if len(parts) <= 1:
         return _hard_split(text, limit)
-    pieces = _keep_split(text, SEPARATORS[level])
-    if len(pieces) <= 1:
-        return _split_at(text, level + 1, limit)
+    return _pack(parts, limit, _hard_split)
+
+
+def _pack(units, limit, split_oversized):
     chunks = []
     current = ""
-    for piece in pieces:
-        if len(piece) > limit:
+    for unit in units:
+        if len(unit) > limit:
             if current:
                 chunks.append(current)
                 current = ""
-            chunks.extend(_split_at(piece, level + 1, limit))
-        elif len(current) + len(piece) <= limit:
-            current += piece
+            chunks.extend(split_oversized(unit, limit))
+        elif len(current) + len(unit) <= limit:
+            current += unit
         else:
             if current:
                 chunks.append(current)
-            current = piece
+            current = unit
     if current:
         chunks.append(current)
     return chunks

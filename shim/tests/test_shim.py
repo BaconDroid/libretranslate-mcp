@@ -81,6 +81,35 @@ def test_split_keeps_paragraphs_whole():
         assert chunk.endswith("\n\n"), f"chunk {index} must end on a paragraph break: {chunk[-30:]!r}"
 
 
+def test_split_descends_to_mid_sentence_punctuation():
+    clause = "A clause with several words, another clause, and yet another one, "
+    sentence = clause * 30 + "and it finally ends here."
+    text = sentence + "\n" + sentence + "\n"
+    chunks = mt_lt_shim.split_for_translation(text)
+    assert "".join(chunks) == text, "chunks must reassemble the input exactly"
+    assert len(chunks) >= 3, f"oversized sentences must split, got {len(chunks)}"
+    assert all(len(chunk) <= mt_lt_shim.CHUNK_CHARS for chunk in chunks), "every chunk must respect the limit"
+    for index, chunk in enumerate(chunks[:-1]):
+        tail = chunk.rstrip()
+        assert tail[-1] in ",;.!?\u2026" or chunk.endswith("\n"), f"chunk {index} must end on a structural boundary: {chunk[-30:]!r}"
+
+
+def test_split_mid_punctuation_beats_word_split():
+    text = ("word, " * 700).rstrip()
+    chunks = mt_lt_shim.split_for_translation(text)
+    assert "".join(chunks) == text, "chunks must reassemble the input exactly"
+    assert len(chunks) > 1, "text above the limit must split"
+    for index, chunk in enumerate(chunks[:-1]):
+        assert chunk.rstrip().endswith(","), f"chunk {index} must end on a comma: {chunk[-20:]!r}"
+
+
+def test_split_word_split_still_last_resort():
+    text = "x" * 4000
+    chunks = mt_lt_shim.split_for_translation(text)
+    assert "".join(chunks) == text, "monster word must reassemble exactly"
+    assert len(chunks) == 3, f"expected 3 chunks of <=1500, got {[len(c) for c in chunks]}"
+
+
 def test_split_descends_to_word_split_when_no_boundary_fits():
     line = "A very long line with no sentence ending and many words inside it " * 40
     text = line + "\n" + line + "\n"
