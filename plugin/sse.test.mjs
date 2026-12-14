@@ -51,6 +51,34 @@ test("rewriteSse leaves a stream with no content untouched", () => {
   assert.equal(rewriteSse(sse, "ignored"), sse);
 });
 
+test("collectContent reads Anthropic text deltas and ignores thinking deltas", () => {
+  const sse =
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"hmm"}}\n\n' +
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Bon"}}\n\n' +
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"jour"}}\n\n';
+  assert.equal(collectContent(sse).text, "Bonjour");
+});
+
+test("rewriteSse replaces Anthropic text once and keeps thinking, tools and stop_reason", () => {
+  const sse =
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"secret"}}\n\n' +
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"Hello"}}\n\n' +
+    'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":" world"}}\n\n' +
+    'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}\n\n';
+  const out = rewriteSse(sse, "Bonjour le monde");
+
+  assert.match(out, /"thinking":"secret"/, "thinking is untouched");
+  assert.match(out, /"stop_reason":"end_turn"/, "stop_reason survives");
+  const texts = out
+    .split("\n")
+    .filter((l) => l.startsWith("data: {"))
+    .map((l) => JSON.parse(l.slice(6)))
+    .filter((c) => c.type === "content_block_delta" && c.delta.type === "text_delta")
+    .map((c) => c.delta.text);
+  assert.equal(texts.filter((t) => t !== "").length, 1, "exactly one chunk carries the text");
+  assert.equal(texts.filter((t) => t !== "")[0], "Bonjour le monde");
+});
+
 test("responseWith drops the stale length and encoding headers", () => {
   const original = new Response("x", {
     status: 200,
