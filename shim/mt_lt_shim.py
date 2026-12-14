@@ -45,8 +45,8 @@ def split_for_translation(text, limit=CHUNK_CHARS):
     so each paragraph is its own chunk and translate_long keeps the trailing
     delimiter. When punctuation runs out, the text is bisected at the
     whitespace nearest the middle until every piece fits; a segment with no
-    whitespace at all passes whole and translate_text's token-window guard
-    rejects it with 413."""
+    split point under the cap passes whole here and translate_long rejects it
+    with 413 before the engine runs."""
     paragraphs = _keep_split(text, SEPARATORS[0])
     if len(paragraphs) > 1:
         return [chunk for paragraph in paragraphs for chunk in _split_paragraph(paragraph, limit)]
@@ -84,7 +84,7 @@ def _split_ws(text, limit):
     """Bisect at the whitespace nearest the middle until every piece fits.
     The cut sits right after a whitespace, so no word is ever cut in half,
     and left+right equals the input, so reassembly stays byte-exact. A piece
-    with no whitespace at all returns whole: the token-window guard then
+    with no whitespace at all returns whole: translate_long's cap check then
     rejects it with 413 rather than inventing a mid-word cut."""
     if len(text) <= limit:
         return [text]
@@ -202,15 +202,25 @@ def translate_text(q, source, target):
 
 def translate_long(q, source, target):
     chunks = split_for_translation(q)
-    if len(chunks) == 1:
-        return translate_text(q, source, target)
+    for chunk in chunks:
+        if len(chunk) > CHUNK_CHARS:
+            raise ValueError(
+                f"a {len(chunk)}-character segment has no split point under the "
+                f"{CHUNK_CHARS}-character cap; segment it before calling this shim"
+            )
+    return splice_chunks(chunks, lambda body: translate_text(body, source, target))
+
+
+def splice_chunks(chunks, translate):
+    """Re-attach each chunk's boundary whitespace around its translated body;
+    a whitespace-only chunk is appended verbatim and never reaches the
+    translator, so a body made only of newlines cannot lose them."""
     out = []
     for chunk in chunks:
         lead = len(chunk) - len(chunk.lstrip())
         body = chunk[lead:].rstrip()
-        trail = len(chunk) - lead - len(body)
         if body:
-            out.append(chunk[:lead] + translate_text(body, source, target) + chunk[lead + len(body):])
+            out.append(chunk[:lead] + translate(body) + chunk[lead + len(body):])
         else:
             out.append(chunk)
     return "".join(out)
@@ -230,6 +240,8 @@ def languages():
 def detect():
     body = request.get_json(silent=True) or {}
     raw = body.get("q")
+    if not isinstance(raw, (str, list)):
+        return jsonify({"error": "q must be a string or a list of strings"}), 400
     items = raw if isinstance(raw, list) else [raw]
     results = []
     for item in items:
@@ -259,6 +271,8 @@ def translate():
     if isinstance(alternatives, (int, float)) and alternatives > 0:
         return jsonify({"error": "alternatives are not supported"}), 400
     if not q.strip():
+        if source != "auto" and source not in LANGS:
+            return jsonify({"error": f"Unsupported source language: {source}"}), 400
         return jsonify({"translatedText": q, "source": source, "target": target}), 200
 
     detected = None

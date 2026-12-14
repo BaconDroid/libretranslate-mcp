@@ -68,15 +68,17 @@ def test_split_reassembles_exactly():
     assert (
         "".join(chunks) == text
         and len(chunks) > 1
-        and all(len(chunk) <= mt_lt_shim.CHUNK_CHARS for chunk in chunks[:-1])
+        and all(len(chunk) <= mt_lt_shim.CHUNK_CHARS for chunk in chunks)
     ), f"chunking must reassemble exactly and respect the limit, sizes {[len(c) for c in chunks]}"
 
 
 def test_split_prefers_sentence_ends():
-    text = ("Sentence one is here. " * 40) + "End"
+    text = ("Sentence one is here. " * 100) + "End"
     chunks = mt_lt_shim.split_for_translation(text)
-    for index, chunk in enumerate(chunks[:-1]):
-        assert chunk.rstrip()[-1] in ".!?...", f"chunk {index} does not end at a sentence boundary: {chunk[-20:]!r}"
+    assert (
+        len(chunks) > 1
+        and all(chunk.rstrip()[-1] in ".!?..." for chunk in chunks[:-1])
+    ), f"sentence-level chunks expected, sizes {[len(c) for c in chunks]}"
 
 
 def test_split_keeps_paragraphs_whole():
@@ -178,8 +180,9 @@ def test_split_treats_end_of_text_as_a_boundary():
     chunks = mt_lt_shim.split_for_translation(text)
     assert (
         "".join(chunks) == text
+        and len(chunks) > 1
         and chunks[-1].endswith(".")
-    ), f"the final fragment must keep its ending, last chunk {chunks[-1][-30:]!r}"
+    ), f"the final fragment must keep its ending, sizes {[len(c) for c in chunks]}"
 
 
 def test_split_respects_limit_when_punctuation_exists():
@@ -213,6 +216,46 @@ def test_detect_keeps_positional_alignment():
         and body[0].get("language") is not None
         and "language" not in body[1]
     ), f"HTTP {response.status_code}, body {body}"
+
+
+def test_splice_preserves_boundary_whitespace_and_skips_empty_bodies():
+    calls = []
+
+    def record(body):
+        calls.append(body)
+        return f"<{body}>"
+
+    out = mt_lt_shim.splice_chunks(["  hi  ", "\n\n", "yo"], record)
+    assert (
+        out == "  <hi>  \n\n<yo>"
+        and calls == ["hi", "yo"]
+    ), f"boundary whitespace must survive and empty bodies must skip the translator, out={out!r} calls={calls!r}"
+
+
+def test_translate_long_passes_whitespace_only_input_through():
+    out = mt_lt_shim.translate_long("\n\n\n", "en", "fr")
+    assert (
+        out == "\n\n\n"
+        and mt_lt_shim._engine is None
+    ), f"whitespace-only input must pass through with the engine untouched, out={out!r}"
+
+
+def test_oversized_unsplittable_input_is_413():
+    response = client.post("/translate", json={"q": "x" * 1600, "source": "en", "target": "fr"})
+    body = response.get_json()
+    assert (
+        response.status_code == 413
+        and "no split point" in body.get("error", "")
+    ), f"HTTP {response.status_code}, body {body}"
+
+
+def test_empty_input_with_bad_source_is_400():
+    response = client.post("/translate", json={"q": "", "source": "xx", "target": "fr"})
+    assert response.status_code == 400, "empty input must not bypass source validation"
+
+
+def test_detect_requires_q():
+    assert client.post("/detect", json={}).status_code == 400, "detect without q must be 400"
 
 
 def test_unknown_engine_fails_loudly():
