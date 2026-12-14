@@ -113,6 +113,39 @@ test("non-prose prompts are never sent to the translator", () => {
   });
 });
 
+test("a misdetected fragment is retried with the leg's language", async () => {
+  const attempts = [];
+  const ctx = makeCtx({ enabled: true, responseTarget: "fr" }, async (url, init) => {
+    const body = JSON.parse(init.body);
+    attempts.push(body.source);
+    if (body.source === "auto") {
+      return new Response('{"error":"Unsupported source language: it"}', { status: 502 });
+    }
+    return new Response(JSON.stringify({ translatedText: "Here is my config:" }), { status: 200 });
+  });
+  await plugin.setup(ctx);
+
+  const event = { prompt: { text: "Voici ma config :" } };
+  await ctx.hooks.prompt(event);
+
+  assert.deepEqual(attempts, ["auto", "fr"], "one retry with the expected source");
+  assert.equal(event.prompt.text, "Here is my config:");
+});
+
+test("a forced source is not retried again", async () => {
+  const attempts = [];
+  const ctx = makeCtx({ enabled: true, source: "fr" }, async (url, init) => {
+    attempts.push(JSON.parse(init.body).source);
+    return new Response('{"error":"boom"}', { status: 502 });
+  });
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Voici ma config :" } };
+  await ctx.hooks.prompt(event);
+
+  assert.deepEqual(attempts, ["fr"]);
+  assert.equal(event.prompt.text, "Voici ma config :");
+});
+
 test("a pasted code block is never sent to the translator", async () => {
   const seen = [];
   const ctx = makeCtx({ enabled: true }, async (url, init) => {

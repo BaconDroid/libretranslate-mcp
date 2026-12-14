@@ -96,6 +96,32 @@ test("translateSegments returns code-only text unchanged", async () => {
   assert.equal(called, false);
 });
 
+test("an indented block after a blank line is protected", () => {
+  const text = "Voici ma config :\n\n    server:\n      port: 8787\n      key: value\n\net voila.";
+  const segments = splitSegments(text);
+  const block = segments.find((s) => s.kind === "protected" && s.value.includes("port: 8787"));
+  assert.ok(block, "the indented YAML is protected");
+  assert.match(block.value, /^ {4}server:/);
+});
+
+test("a shallow indentation is not treated as code", () => {
+  const text = "Voici ma config :\n\n  juste deux espaces\n\net voila.";
+  const segments = splitSegments(text);
+  assert.equal(segments.some((s) => s.kind === "protected"), false);
+});
+
+test("translateSegments never sends an indented block to the translator", async () => {
+  const seen = [];
+  const text = "Ma config :\n\n    key: value\n    other: thing\n\nVoila.";
+  const out = await translateSegments(text, 3, async (segment) => {
+    seen.push(segment);
+    return segment.toUpperCase();
+  });
+  assert.equal(seen.some((s) => s.includes("key: value")), false);
+  assert.match(out, /key: value/, "the block is byte-identical");
+  assert.match(out, /MA CONFIG/);
+});
+
 test("translateSegments keeps one failing fragment instead of cancelling the rest", async () => {
   const text = "First prose fragment here. `keep` Second prose fragment here.";
   let seen = 0;

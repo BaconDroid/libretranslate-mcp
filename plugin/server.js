@@ -100,6 +100,20 @@ async function translateText(text, config, fetchImpl) {
   return translated;
 }
 
+/**
+ * langdetect misclassifies short fragments (a 17-character French line came
+ * back as Italian, which the shim refuses). One retry with the language the leg
+ * expects turns that into a translation instead of an untranslated fragment.
+ */
+async function translateWithFallback(text, config, fetchImpl, fallbackSource) {
+  try {
+    return await translateText(text, config, fetchImpl);
+  } catch (error) {
+    if (config.source !== "auto" || !fallbackSource) throw error;
+    return translateText(text, { ...config, source: fallbackSource }, fetchImpl);
+  }
+}
+
 async function detectLanguage(text, config, fetchImpl) {
   const parsed = await postJson(`${config.url}/detect`, { q: text }, config, fetchImpl);
   const first = Array.isArray(parsed?.detections) ? parsed.detections[0] : undefined;
@@ -154,7 +168,7 @@ const plugin = {
         if (await isChildSession(ctx, parents, event.sessionID)) return;
         try {
           const translated = await translateSegments(original, config.minChars, (segment) =>
-            translateText(segment, config, fetchImpl),
+            translateWithFallback(segment, config, fetchImpl, config.responseTarget),
           );
           if (translated.trim().length === 0 || translated === original) return;
           event.prompt.text = translated;
@@ -199,10 +213,11 @@ const plugin = {
             }
           }
           const translated = await translateSegments(text, config.minChars, (segment) =>
-            translateText(
+            translateWithFallback(
               segment,
               { ...config, source: config.responseSource, target: config.responseTarget },
               fetchImpl,
+              config.target,
             ),
           );
           event.response =

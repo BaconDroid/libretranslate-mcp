@@ -329,10 +329,20 @@ detected) is kept verbatim and the remaining fragments are still translated: one
 bad fragment must not cancel the reply. Observed live before this rule existed -
 a single `400` left a whole reply untranslated.
 
-Known limits: a markdown code block indented with four spaces (no fences) is not
-recognised as code and would be translated; use fences. The plugin is verified by
-`npm run test:plugin` (33 cases: SSE rewriting, code protection, subagent
-exclusion, fail-open on every failure path).
+Fragment-level fallback: when a translation call fails and no source was forced,
+it is retried once with the language the leg expects (prompt -> `responseTarget`,
+response -> `target`). langdetect misclassifies short lines - a 17-character
+French line came back as Italian, which the shim refuses - and the retry turns
+that into a translation instead of an untranslated fragment.
+
+Known limits: markdown indented code is recognised only when a blank line
+precedes the block (the markdown rule); prose fragments shorter than `minChars`
+are never sent, so a very short trailing clause stays in its original language;
+the SSE rewrite assumes the OpenAI shape and passes anything else through.
+
+The plugin is verified by `npm run test:plugin` (38 cases: SSE rewriting with tool
+calls intact, code/table/indented-block protection, subagent exclusion, detect
+short-circuit, forced source, per-fragment fail-open and the retry path).
 
 ## Project layout
 
