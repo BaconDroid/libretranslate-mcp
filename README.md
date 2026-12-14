@@ -227,7 +227,7 @@ combined deployment needs no separate LibreTranslate container:
 | engines | `ENGINE=opus` (default): two Helsinki-NLP Opus-MT models, en<->fr. `ENGINE=versor`: versorMT-EU10, 10 languages, 90 direct directions |
 | weights | downloaded at **runtime** into `HF_HOME`, never bundled (keeps the licences clean) |
 | contract | single-string `q`, `format=text`, no `alternatives` - anything else is 400, never a silently wrong answer |
-| long input | batched: sentence-boundary chunks of ~1500 chars translated sequentially, spliced back by offset; a segment over the 496-token window after word-splitting returns 413 |
+| long input | batched by separator priority: paragraphs first, then lines, then sentences, packed to ~1500 chars and translated sequentially; chunks are rejoined byte-exactly |
 | tests | `shim/tests/` - `python -m pytest shim/tests -q`, needs only flask + langdetect (engine loading is lazy, no model download) |
 
 The engine listens on loopback `5000` inside the container; only the MCP port

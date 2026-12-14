@@ -27,48 +27,75 @@ else:
     }
 
 CHUNK_CHARS = 1500
-BOUNDARY = re.compile(r"\n\n|\n|[.!?...](?:\s+|$)")
+SEPARATORS = (
+    re.compile(r"\n\n"),
+    re.compile(r"\n"),
+    re.compile(r"[.!?…](?:\s+|$)"),
+)
 
 app = Flask(__name__)
 
 
 def split_for_translation(text, limit=CHUNK_CHARS):
-    """Split on structural boundaries: paragraph break, line break, or
-    sentence-final punctuation followed by any whitespace or nothing (end of
-    text). Whitespace stays inside the units, so rejoining the chunks
-    reproduces the input exactly."""
+    """Split by separator priority - paragraph break, then line break, then
+    sentence end - so a chunk boundary lands on the coarsest boundary available
+    and only an oversized piece descends to the next level. Whitespace stays
+    inside the pieces, so rejoining the chunks reproduces the input exactly."""
+    return _split_at(text, 0, limit)
+
+
+def _split_at(text, level, limit):
     if len(text) <= limit:
         return [text]
-    pieces = []
-    start = 0
-    for match in BOUNDARY.finditer(text):
-        end = match.end()
-        pieces.append(text[start:end])
-        start = end
-    if start < len(text):
-        pieces.append(text[start:])
+    if level == len(SEPARATORS):
+        return _hard_split(text, limit)
+    pieces = _keep_split(text, SEPARATORS[level])
+    if len(pieces) <= 1:
+        return _split_at(text, level + 1, limit)
     chunks = []
     current = ""
     for piece in pieces:
-        rest = piece
-        while len(rest) > limit:
-            cut = rest.rfind(" ", 0, limit + 1)
-            if cut <= 0:
-                cut = limit
+        if len(piece) > limit:
             if current:
                 chunks.append(current)
                 current = ""
-            chunks.append(rest[:cut])
-            rest = rest[cut:]
-        if len(current) + len(rest) <= limit:
-            current += rest
+            chunks.extend(_split_at(piece, level + 1, limit))
+        elif len(current) + len(piece) <= limit:
+            current += piece
         else:
             if current:
                 chunks.append(current)
-            current = rest
+            current = piece
     if current:
         chunks.append(current)
     return chunks
+
+
+def _keep_split(text, separator):
+    pieces = []
+    start = 0
+    for match in separator.finditer(text):
+        pieces.append(text[start:match.end()])
+        start = match.end()
+    if start < len(text):
+        pieces.append(text[start:])
+    return pieces
+
+
+def _hard_split(text, limit):
+    chunks = []
+    rest = text
+    while rest:
+        if len(rest) <= limit:
+            chunks.append(rest)
+            break
+        cut = rest.rfind(" ", 0, limit + 1)
+        if cut <= 0:
+            cut = limit
+        chunks.append(rest[:cut])
+        rest = rest[cut:]
+    return chunks
+
 
 _engine = None
 

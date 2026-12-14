@@ -71,6 +71,25 @@ def test_split_prefers_sentence_ends():
         assert chunk.rstrip()[-1] in ".!?...", f"chunk {index} does not end at a sentence boundary: {chunk[-20:]!r}"
 
 
+def test_split_keeps_paragraphs_whole():
+    paragraph = ("A paragraph made of short lines. " * 3 + "\n") * 4 + "\n"
+    text = paragraph * 6
+    chunks = mt_lt_shim.split_for_translation(text)
+    assert "".join(chunks) == text, "chunks must reassemble the input exactly"
+    assert len(chunks) > 1, "six paragraphs above the limit must split"
+    for index, chunk in enumerate(chunks[:-1]):
+        assert chunk.endswith("\n\n"), f"chunk {index} must end on a paragraph break: {chunk[-30:]!r}"
+
+
+def test_split_descends_to_word_split_when_no_boundary_fits():
+    line = "A very long line with no sentence ending and many words inside it " * 40
+    text = line + "\n" + line + "\n"
+    chunks = mt_lt_shim.split_for_translation(text)
+    assert "".join(chunks) == text, "chunks must reassemble the input exactly"
+    assert len(chunks) >= 3, f"two oversized lines must produce several chunks, got {len(chunks)}"
+    assert all(len(chunk) <= mt_lt_shim.CHUNK_CHARS for chunk in chunks), "every chunk must respect the limit"
+
+
 def test_split_respects_line_breaks():
     text = "Line one of this paragraph goes here.\nLine two of it goes here.\n" * 40
     chunks = mt_lt_shim.split_for_translation(text)
