@@ -578,7 +578,7 @@ test("readConfig: caveman keys default off and read options over environment", (
   assert.equal(defaults.cavemanEnabled, false);
   assert.equal(defaults.cavemanMcpUrl, "http://127.0.0.1:3001/mcp");
   assert.equal(defaults.cavemanPreset, "lite");
-  assert.equal(defaults.cavemanMode, "sentence");
+  assert.equal(defaults.cavemanMode, "text");
   assert.equal(defaults.cavemanMethod, "nlp");
   assert.equal(defaults.cavemanTimeoutMs, 2500);
   assert.equal(defaults.cavemanMaxChars, 16000);
@@ -636,7 +636,7 @@ test("compressWithCaveman sends the caveman_compress contract and reads content[
     method: "tools/call",
     params: {
       name: "caveman_compress",
-      arguments: { text: "Hello world.", language: "en", preset: "full", mode: "sentence", method: "mlm" },
+      arguments: { text: "Hello world.", language: "en", preset: "full", mode: "text", method: "mlm" },
     },
   });
 });
@@ -766,14 +766,17 @@ test("caveman never sees protected code or table segments and they stay byte-ide
   const event = { prompt: { text: original } };
   await ctx.hooks.prompt(event);
 
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0].includes("key: value"), false, "fenced block never leaves the host");
+  assert.equal(seen.length, 2, "one call per prose segment");
+  assert.equal(seen.some((text) => text.includes("key: value")), false, "fenced block never leaves the host");
   assert.equal(seen[0].includes("| a | b |"), false, "table never leaves the host");
   assert.equal(seen[0].includes("`x`"), false, "inline code never leaves the host");
   assert.match(event.prompt.text, /```yaml\nkey: value\n```/);
   assert.match(event.prompt.text, /\| a \| b \|\n\| - \| - \|\n\| 1 \| 2 \|/);
   assert.match(event.prompt.text, /`x`/);
   assert.match(event.prompt.text, /COMPRESSED/);
+  // each prose segment is compressed on its own, so fences stay on their own line
+  assert.match(event.prompt.text, /\n```yaml\nkey: value\n```\n/);
+  assert.match(event.prompt.text, /\n\| a \| b \|/);
 });
 
 test("prose above cavemanMaxChars skips compression and keeps the translated text", async () => {
@@ -811,4 +814,25 @@ test("the response leg never calls caveman", async () => {
   const event = { kind: "primary", sessionID: "s1", response: new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }) };
   await ctx.hooks["http.response"](event);
   assert.equal(seen.includes(CAVEMAN_URL), false);
+});
+
+test("cavemanTimeoutMs caps the caveman call even when timeoutMs is larger", async () => {
+  let signal;
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL, timeoutMs: 5000, cavemanTimeoutMs: 20 },
+    routedCaveman({
+      translate: () => new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 }),
+      caveman: (init) => {
+        signal = init.signal;
+        return new Promise((_, reject) => {
+          setTimeout(() => reject(new Error("timeout")), 1000);
+        });
+      },
+    }),
+  );
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+  await ctx.hooks.prompt(event);
+  assert.equal(event.prompt.text, "Hello, how are you?");
+  assert.equal(signal.aborted, true, "the caveman call must be aborted at cavemanTimeoutMs");
 });

@@ -24,7 +24,7 @@ const DEFAULTS = {
   cavemanEnabled: false,
   cavemanMcpUrl: "http://127.0.0.1:3001/mcp",
   cavemanPreset: "lite",
-  cavemanMode: "sentence",
+  cavemanMode: "text",
   cavemanMethod: "nlp",
   cavemanTimeoutMs: 2500,
   cavemanMaxChars: 16000,
@@ -135,11 +135,11 @@ function readConfig(options) {
   };
 }
 
-function requestTimeout(config) {
-  if (config.deadline === undefined) return config.timeoutMs;
+function requestTimeout(config, limit = config.timeoutMs) {
+  if (config.deadline === undefined) return limit;
   const remaining = config.deadline - Date.now();
   if (remaining <= 0) throw new Error("leg deadline exceeded; the remaining fragments stay as they are");
-  return Math.min(config.timeoutMs, remaining);
+  return Math.min(limit, remaining);
 }
 
 async function postJson(url, payload, config, fetchImpl) {
@@ -258,7 +258,7 @@ export async function compressWithCaveman(text, language, config, fetchImpl) {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(requestTimeout(config)),
+    signal: AbortSignal.timeout(requestTimeout(config, config.cavemanTimeoutMs ?? DEFAULTS.cavemanTimeoutMs)),
   });
   const bodyText = await response.text();
   if (!response.ok) {
@@ -292,25 +292,28 @@ export async function compressWithCaveman(text, language, config, fetchImpl) {
  */
 export async function compressSegments(text, language, config, fetchImpl) {
   const segments = splitSegments(text);
-  const proseIndexes = [];
-  const prose = [];
-  for (const [index, segment] of segments.entries()) {
-    if (segment.kind !== "text" || segment.value.trim().length === 0) continue;
-    proseIndexes.push(index);
-    prose.push(segment.value);
-  }
-  if (prose.length === 0) return text;
-  const joined = prose.join("");
+  if (segments.every((segment) => segment.kind !== "text")) return text;
   const max = config.cavemanMaxChars ?? DEFAULTS.cavemanMaxChars;
-  if (joined.length > max) {
-    throw new Error(`prose exceeds cavemanMaxChars (${joined.length} > ${max})`);
+  const proseChars = segments
+    .filter((segment) => segment.kind === "text")
+    .reduce((total, segment) => total + segment.value.length, 0);
+  if (proseChars > max) return text;
+  const parts = [];
+  for (const segment of segments) {
+    if (segment.kind !== "text" || segment.value.trim().length === 0) {
+      parts.push(segment.value);
+      continue;
+    }
+    // Keep the surrounding whitespace (leading/trailing newlines) so the
+    // protected blocks stay on their own lines.
+    const lead = segment.value.match(/^\s*/u)[0];
+    const trail = segment.value.match(/\s*$/u)[0];
+    const body = segment.value.slice(lead.length, segment.value.length - trail.length);
+    const compressed = body.trim().length === 0
+      ? body
+      : await compressWithCaveman(body, language, config, fetchImpl);
+    parts.push(lead + compressed + trail);
   }
-  const compressed = await compressWithCaveman(joined, language, config, fetchImpl);
-  const parts = segments.map((segment) => segment.value);
-  // The compressed prose replaces the concatenation of the prose segments as a
-  // whole: the first prose segment carries all of it, the rest are emptied.
-  parts[proseIndexes[0]] = compressed;
-  for (const index of proseIndexes.slice(1)) parts[index] = "";
   return parts.join("");
 }
 
