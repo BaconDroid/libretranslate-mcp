@@ -284,11 +284,17 @@ export async function compressWithCaveman(text, language, config, fetchImpl) {
   return compressed;
 }
 
+// Negations invert the meaning of a sentence and the caveman NLP/MLM
+// algorithms drop them (upstream issue #11). A prose segment carrying a
+// negation is left untouched instead of being compressed.
+const NEGATION = /(?:\b(?:not|no|never|without|cannot|can['\u2019]t|couldn['\u2019]t|didn['\u2019]t|doesn['\u2019]t|don['\u2019]t|hadn['\u2019]t|hasn['\u2019]t|haven['\u2019]t|isn['\u2019]t|mustn['\u2019]t|shan['\u2019]t|shouldn['\u2019]t|wasn['\u2019]t|weren['\u2019]t|won['\u2019]t|wouldn['\u2019]t|ne|pas|jamais|sans|aucun|aucune|personne)\b|n['\u2019])/iu;
+
 /**
  * Compresses only the prose segments, splicing the compressed text back by
  * offset so fenced code, inline code, tables and indented blocks stay
  * byte-identical. Returns the input unchanged when the prose is too long to
- * fit beneath the Caveman input cap.
+ * fit beneath the Caveman input cap. Prose segments containing a negation are
+ * left untouched.
  */
 export async function compressSegments(text, language, config, fetchImpl) {
   const segments = splitSegments(text);
@@ -309,7 +315,7 @@ export async function compressSegments(text, language, config, fetchImpl) {
     const lead = segment.value.match(/^\s*/u)[0];
     const trail = segment.value.match(/\s*$/u)[0];
     const body = segment.value.slice(lead.length, segment.value.length - trail.length);
-    const compressed = body.trim().length === 0
+    const compressed = body.trim().length === 0 || NEGATION.test(body)
       ? body
       : await compressWithCaveman(body, language, config, fetchImpl);
     parts.push(lead + compressed + trail);

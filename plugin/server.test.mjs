@@ -836,3 +836,63 @@ test("cavemanTimeoutMs caps the caveman call even when timeoutMs is larger", asy
   assert.equal(event.prompt.text, "Hello, how are you?");
   assert.equal(signal.aborted, true, "the caveman call must be aborted at cavemanTimeoutMs");
 });
+
+test("a prose segment carrying a negation is left untouched while other prose still compresses", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL },
+    routedCaveman({
+      translate: (init) => {
+        const { q } = JSON.parse(init.body);
+        const translated = q
+          .replace("Veuillez ne pas appuyer sur le bouton.", "Please do not push the button.")
+          .replace("Expliquez les étapes de déploiement en détail.", "Explain the deployment steps in detail.");
+        return new Response(JSON.stringify({ translatedText: translated }), { status: 200 });
+      },
+      caveman: (init) => {
+        seen.push(JSON.parse(init.body).params.arguments.text);
+        return cavemanReply("COMPRESSED");
+      },
+    }),
+  );
+  await plugin.setup(ctx);
+  const original = "Veuillez ne pas appuyer sur le bouton. `x` Expliquez les étapes de déploiement en détail.";
+  const event = { prompt: { text: original } };
+  await ctx.hooks.prompt(event);
+
+  assert.equal(seen.length, 1, "only the segment without a negation reaches caveman");
+  assert.equal(seen[0], "Explain the deployment steps in detail.");
+  assert.match(event.prompt.text, /Please do not push the button\./);
+  assert.match(event.prompt.text, /`x`/);
+  assert.match(event.prompt.text, /COMPRESSED/);
+});
+
+test("French negations are protected as well", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL, target: "fr" },
+    routedCaveman({
+      translate: (init) => {
+        const { q } = JSON.parse(init.body);
+        const translated = q
+          .replace("Do not push the button.", "Ne pousse pas le bouton.")
+          .replace("Explain the deployment steps in detail.", "Explique les étapes de déploiement en détail.");
+        return new Response(JSON.stringify({ translatedText: translated }), { status: 200 });
+      },
+      caveman: (init) => {
+        seen.push(JSON.parse(init.body).params.arguments.text);
+        return cavemanReply("COMPRESSED");
+      },
+    }),
+  );
+  await plugin.setup(ctx);
+  const original = "Do not push the button. `x` Explain the deployment steps in detail.";
+  const event = { prompt: { text: original } };
+  await ctx.hooks.prompt(event);
+
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0], "Explique les étapes de déploiement en détail.");
+  assert.match(event.prompt.text, /Ne pousse pas le bouton\./);
+  assert.match(event.prompt.text, /`x`/);
+  assert.match(event.prompt.text, /COMPRESSED/);
+});
