@@ -582,6 +582,7 @@ test("readConfig: caveman keys default off and read options over environment", (
   assert.equal(defaults.cavemanMethod, "nlp");
   assert.equal(defaults.cavemanTimeoutMs, 2500);
   assert.equal(defaults.cavemanMaxChars, 16000);
+  assert.equal(defaults.cavemanDecompressHint, true);
 
   process.env["LIBRETRANSLATE_PLUGIN_CAVEMAN_ENABLED"] = "1";
   process.env["LIBRETRANSLATE_PLUGIN_CAVEMAN_MCP_URL"] = "http://caveman.test/mcp";
@@ -666,7 +667,7 @@ test("caveman runs after translation and replaces the translated prompt with the
   await ctx.hooks.prompt(event);
 
   assert.deepEqual(order, ["translate", "caveman"]);
-  assert.equal(event.prompt.text, "Hello, how you?");
+  assert.ok(event.prompt.text.startsWith("Hello, how you?\n\n(The text above is caveman-compressed"));
 });
 
 test("caveman is skipped when cavemanEnabled is false", async () => {
@@ -914,4 +915,46 @@ test("a segment whose negation placeholder is dropped falls back to the uncompre
   const event = { prompt: { text: original } };
   await ctx.hooks.prompt(event);
   assert.match(event.prompt.text, /Do not push the button\./);
+});
+
+test("the decompression hint is appended after a compressed prompt", async () => {
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL },
+    routedCaveman({
+      translate: () => new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 }),
+      caveman: () => cavemanReply("Hello, how you?"),
+    }),
+  );
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+  await ctx.hooks.prompt(event);
+  assert.match(event.prompt.text, /^Hello, how you\?\n\n\(The text above is caveman-compressed:/);
+});
+
+test("the decompression hint is not appended when cavemanDecompressHint is false", async () => {
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL, cavemanDecompressHint: false },
+    routedCaveman({
+      translate: () => new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 }),
+      caveman: () => cavemanReply("Hello, how you?"),
+    }),
+  );
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+  await ctx.hooks.prompt(event);
+  assert.equal(event.prompt.text, "Hello, how you?");
+});
+
+test("no decompression hint when compression failed or left the text unchanged", async () => {
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL, cavemanTimeoutMs: 20 },
+    routedCaveman({
+      translate: () => new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 }),
+      caveman: () => new Response('{"error":"down"}', { status: 503 }),
+    }),
+  );
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+  await ctx.hooks.prompt(event);
+  assert.equal(event.prompt.text, "Hello, how are you?");
 });

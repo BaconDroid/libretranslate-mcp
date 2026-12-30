@@ -320,6 +320,7 @@ edit the plugin block can still configure it.
 | `cavemanMethod` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_METHOD` | `nlp` | `nlp` (~100 ms) or `mlm` (~10 s/100 words); `nlp` fits the leg budget |
 | `cavemanTimeoutMs` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_TIMEOUT_MS` | `2500` | per-call cap, further bounded by the remaining leg budget |
 | `cavemanMaxChars` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_MAX_CHARS` | `16000` | prose longer than this skips compression (the stage is left untouched) |
+| `cavemanDecompressHint` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_DECOMPRESS_HINT` | `true` | after a compressed prompt, append a one-line reading hint (from upstream `prompts/decompression.txt`) so the model expands the caveman text itself; no extra call |
 
 Forcing a source trades a ~10 ms detection for a wrong-language risk. Measured on
 the response leg: French text sent with `source: "en"` came back **reworded**
@@ -352,8 +353,10 @@ offset, exactly like the translation stage. Negation words (English or French:
 placeholder token before compression and restored afterwards, because the
 Caveman NLP/MLM algorithms drop them and invert the meaning (upstream issue
 #11); the rest of the segment still compresses. If the placeholder does not
-survive compression, the segment is left untouched. A Caveman error, timeout,
-JSON-RPC error or prose above
+survive compression, the segment is left untouched. When the prompt changed,
+`cavemanDecompressHint` appends a short reading aid telling the model the text
+is caveman-compressed and to expand it mentally before answering; it makes no
+extra LLM call. A Caveman error, timeout, JSON-RPC error or prose above
 `cavemanMaxChars` is logged (`compression skipped, left untouched`) and leaves
 the translated text as it is. The response leg never compresses.
 
