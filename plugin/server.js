@@ -1,6 +1,6 @@
 
 import { collectContent, rewriteSse, responseWith } from "./sse.js";
-import { refineSegments } from "./segments.js";
+import { refineSegments, splitSegments } from "./segments.js";
 
 const DEFAULTS = {
   enabled: false,
@@ -21,6 +21,13 @@ const DEFAULTS = {
   responseCorrectEnabled: false,
   responseCorrectEngine: "harper",
   responseCorrectLanguage: "auto",
+  cavemanEnabled: false,
+  cavemanMcpUrl: "http://127.0.0.1:3001/mcp",
+  cavemanPreset: "lite",
+  cavemanMode: "sentence",
+  cavemanMethod: "nlp",
+  cavemanTimeoutMs: 2500,
+  cavemanMaxChars: 16000,
 };
 
 const MAX_PARENT_LOOKUPS = 500;
@@ -101,6 +108,29 @@ function readConfig(options) {
       raw["responseCorrectLanguage"] ??
         env["LIBRETRANSLATE_PLUGIN_RESPONSE_LT_LANGUAGE"] ??
         DEFAULTS.responseCorrectLanguage,
+    ),
+    cavemanEnabled: readFlag(raw["cavemanEnabled"], env["LIBRETRANSLATE_PLUGIN_CAVEMAN_ENABLED"]),
+    cavemanMcpUrl: String(
+      raw["cavemanMcpUrl"] ??
+        env["LIBRETRANSLATE_PLUGIN_CAVEMAN_MCP_URL"] ??
+        DEFAULTS.cavemanMcpUrl,
+    ),
+    cavemanPreset: String(
+      raw["cavemanPreset"] ?? env["LIBRETRANSLATE_PLUGIN_CAVEMAN_PRESET"] ?? DEFAULTS.cavemanPreset,
+    ),
+    cavemanMode: String(
+      raw["cavemanMode"] ?? env["LIBRETRANSLATE_PLUGIN_CAVEMAN_MODE"] ?? DEFAULTS.cavemanMode,
+    ),
+    cavemanMethod: String(
+      raw["cavemanMethod"] ?? env["LIBRETRANSLATE_PLUGIN_CAVEMAN_METHOD"] ?? DEFAULTS.cavemanMethod,
+    ),
+    cavemanTimeoutMs: readPositiveInt(
+      raw["cavemanTimeoutMs"] ?? env["LIBRETRANSLATE_PLUGIN_CAVEMAN_TIMEOUT_MS"],
+      DEFAULTS.cavemanTimeoutMs,
+    ),
+    cavemanMaxChars: readPositiveInt(
+      raw["cavemanMaxChars"] ?? env["LIBRETRANSLATE_PLUGIN_CAVEMAN_MAX_CHARS"],
+      DEFAULTS.cavemanMaxChars,
     ),
   };
 }
@@ -205,6 +235,83 @@ function toLanguageToolMatches(matches) {
       category: { id: match?.category },
     },
   }));
+}
+
+export async function compressWithCaveman(text, language, config, fetchImpl) {
+  const url = config.cavemanMcpUrl ?? DEFAULTS.cavemanMcpUrl;
+  const payload = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "caveman_compress",
+      arguments: {
+        text,
+        ...(language ? { language } : {}),
+        preset: config.cavemanPreset ?? DEFAULTS.cavemanPreset,
+        mode: config.cavemanMode ?? DEFAULTS.cavemanMode,
+        method: config.cavemanMethod ?? DEFAULTS.cavemanMethod,
+      },
+    },
+  };
+  const response = await fetchImpl(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(requestTimeout(config)),
+  });
+  const bodyText = await response.text();
+  if (!response.ok) {
+    throw new Error(`${url} failed: HTTP ${response.status} - ${bodyText.slice(0, 200)}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    throw new Error(`${url} returned non-JSON: ${bodyText.slice(0, 200)}`);
+  }
+  if (parsed?.error) {
+    throw new Error(`Caveman MCP error: ${parsed.error.message ?? JSON.stringify(parsed.error)}`);
+  }
+  const result = parsed?.result;
+  if (result?.isError) {
+    throw new Error(`Caveman MCP error: ${result.content?.[0]?.text ?? "tool error"}`);
+  }
+  const compressed = result?.content?.[0]?.text;
+  if (typeof compressed !== "string") {
+    throw new Error(`Caveman MCP returned no content[0].text: ${JSON.stringify(parsed).slice(0, 200)}`);
+  }
+  return compressed;
+}
+
+/**
+ * Compresses only the prose segments, splicing the compressed text back by
+ * offset so fenced code, inline code, tables and indented blocks stay
+ * byte-identical. Returns the input unchanged when the prose is too long to
+ * fit beneath the Caveman input cap.
+ */
+export async function compressSegments(text, language, config, fetchImpl) {
+  const segments = splitSegments(text);
+  const proseIndexes = [];
+  const prose = [];
+  for (const [index, segment] of segments.entries()) {
+    if (segment.kind !== "text" || segment.value.trim().length === 0) continue;
+    proseIndexes.push(index);
+    prose.push(segment.value);
+  }
+  if (prose.length === 0) return text;
+  const joined = prose.join("");
+  const max = config.cavemanMaxChars ?? DEFAULTS.cavemanMaxChars;
+  if (joined.length > max) {
+    throw new Error(`prose exceeds cavemanMaxChars (${joined.length} > ${max})`);
+  }
+  const compressed = await compressWithCaveman(joined, language, config, fetchImpl);
+  const parts = segments.map((segment) => segment.value);
+  // The compressed prose replaces the concatenation of the prose segments as a
+  // whole: the first prose segment carries all of it, the rest are emptied.
+  parts[proseIndexes[0]] = compressed;
+  for (const index of proseIndexes.slice(1)) parts[index] = "";
+  return parts.join("");
 }
 
 export async function correctWithLanguageToolMcpDetailed(
@@ -408,7 +515,25 @@ const plugin = {
             },
           });
           if (translated.trim().length === 0 || translated === original) return;
-          event.prompt.text = translated;
+          let finalText = translated;
+          if (config.cavemanEnabled) {
+            // Compression runs on the post-translation text, so the target
+            // language is the one Caveman must load a model for (Section 6:
+            // "Caveman receives the target, not the source").
+            const compressionLanguage = config.target ?? DEFAULTS.target;
+            try {
+              finalText = await compressSegments(
+                translated,
+                compressionLanguage,
+                { ...config, deadline },
+                fetchImpl,
+              );
+            } catch (error) {
+              const message = error instanceof Error ? error.message : String(error);
+              console.error(`[libretranslate-prompt] compression skipped, left untouched: ${message}`);
+            }
+          }
+          event.prompt.text = finalText;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
           console.error(`[libretranslate-prompt] prompt skipped, left untouched: ${message}`);

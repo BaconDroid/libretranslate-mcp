@@ -313,6 +313,13 @@ edit the plugin block can still configure it.
 | `responseSource` | `LIBRETRANSLATE_PLUGIN_RESPONSE_SOURCE` | `auto` | response-leg source |
 | `fallbackSource` | `LIBRETRANSLATE_PLUGIN_FALLBACK_SOURCE` | *(unset)* | source used for one retry on the prompt leg |
 | `responseFallbackSource` | `LIBRETRANSLATE_PLUGIN_RESPONSE_FALLBACK_SOURCE` | *(unset)* | same, response leg |
+| `cavemanEnabled` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_ENABLED` | `false` | compression pass after translation, prompt leg only |
+| `cavemanMcpUrl` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_MCP_URL` | `http://127.0.0.1:3001/mcp` | Caveman MCP endpoint (`POST /mcp`, stateless) |
+| `cavemanPreset` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_PRESET` | `lite` | `lite` / `full` / `ultra` |
+| `cavemanMode` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_MODE` | `sentence` | `sentence` / `text` |
+| `cavemanMethod` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_METHOD` | `nlp` | `nlp` (~100 ms) or `mlm` (~10 s/100 words); `nlp` fits the leg budget |
+| `cavemanTimeoutMs` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_TIMEOUT_MS` | `2500` | per-call cap, further bounded by the remaining leg budget |
+| `cavemanMaxChars` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_MAX_CHARS` | `16000` | prose longer than this skips compression (the stage is left untouched) |
 
 Forcing a source trades a ~10 ms detection for a wrong-language risk. Measured on
 the response leg: French text sent with `source: "en"` came back **reworded**
@@ -336,6 +343,15 @@ uses `responseCorrectEngine` + `responseCorrectLanguage` (default `harper` +
 and translation still runs on the original fragment; a translation failure
 discards the correction and keeps the original fragment.
 
+Compression runs **after** translation on the prompt leg, so the language
+passed to `caveman_compress` is the translation target (`en` for a French
+prompt), not the detected source. Only the prose segments cross Caveman: fenced
+code, inline code, tables and indented blocks are spliced back byte-identical by
+offset, exactly like the translation stage. A Caveman error, timeout, JSON-RPC
+error or prose above `cavemanMaxChars` is logged (`compression skipped, left
+untouched`) and leaves the translated text as it is. The response leg never
+compresses.
+
 Fail-open: any error, or an exhausted leg budget, leaves the text byte-identical;
 a fragment that fails keeps its own text while the others still translate. Slash
 commands, bare URLs and letter-free text are skipped. A retry only happens when
@@ -349,7 +365,9 @@ instead of failing.
   "disabledCategories": ["MISC"],
   "responseEnabled": true, "responseTarget": "fr",
   "responseCorrectEnabled": true, "responseCorrectEngine": "harper",
-  "responseCorrectLanguage": "en-US"
+  "responseCorrectLanguage": "en-US",
+  "cavemanEnabled": true, "cavemanMcpUrl": "http://192.168.1.69:3001/mcp",
+  "cavemanPreset": "lite", "cavemanMethod": "nlp"
 } }] }
 ```
 
@@ -362,6 +380,7 @@ instead of failing.
 | Tool-call deltas (the assistant's commands) | n/a | **never touched** |
 | Reasoning / thinking deltas | n/a | **never touched** |
 | Fenced code, inline code, table rows | **never sent** | **never sent** |
+| Compression (Caveman, prompt leg) | compressed after translation, prose only | **never sent** |
 | Subagent sessions (prompt and reply) | **skipped** | **skipped** |
 | Tool results (subagent output, file reads) | n/a | n/a |
 | Title, compaction, `generate` requests | — | **skipped** |

@@ -3,6 +3,8 @@ import test from "node:test";
 
 import plugin, {
   applyCorrections,
+  compressSegments,
+  compressWithCaveman,
   correctText,
   isTranslatable,
   readConfig,
@@ -547,4 +549,266 @@ data: [DONE]
 
   assert.equal(seen.length, 1);
   assert.equal(seen[0].source, "en");
+});
+
+// --- Caveman compression stage (prompt leg, after translation) ---
+
+const CAVEMAN_URL = "http://caveman.test/mcp";
+
+function cavemanReply(compressed) {
+  return new Response(
+    JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { content: [{ type: "text", text: compressed }] },
+    }),
+    { status: 200 },
+  );
+}
+
+function routedCaveman(handlers) {
+  return async (url, init) => {
+    if (url === CAVEMAN_URL) return handlers.caveman(init);
+    return handlers.translate(init);
+  };
+}
+
+test("readConfig: caveman keys default off and read options over environment", () => {
+  const defaults = readConfig({});
+  assert.equal(defaults.cavemanEnabled, false);
+  assert.equal(defaults.cavemanMcpUrl, "http://127.0.0.1:3001/mcp");
+  assert.equal(defaults.cavemanPreset, "lite");
+  assert.equal(defaults.cavemanMode, "sentence");
+  assert.equal(defaults.cavemanMethod, "nlp");
+  assert.equal(defaults.cavemanTimeoutMs, 2500);
+  assert.equal(defaults.cavemanMaxChars, 16000);
+
+  process.env["LIBRETRANSLATE_PLUGIN_CAVEMAN_ENABLED"] = "1";
+  process.env["LIBRETRANSLATE_PLUGIN_CAVEMAN_MCP_URL"] = "http://caveman.test/mcp";
+  process.env["LIBRETRANSLATE_PLUGIN_CAVEMAN_PRESET"] = "full";
+  process.env["LIBRETRANSLATE_PLUGIN_CAVEMAN_MODE"] = "text";
+  process.env["LIBRETRANSLATE_PLUGIN_CAVEMAN_METHOD"] = "mlm";
+  process.env["LIBRETRANSLATE_PLUGIN_CAVEMAN_TIMEOUT_MS"] = "900";
+  process.env["LIBRETRANSLATE_PLUGIN_CAVEMAN_MAX_CHARS"] = "3000";
+  try {
+    const fromEnv = readConfig({});
+    assert.equal(fromEnv.cavemanEnabled, true);
+    assert.equal(fromEnv.cavemanMcpUrl, "http://caveman.test/mcp");
+    assert.equal(fromEnv.cavemanPreset, "full");
+    assert.equal(fromEnv.cavemanMode, "text");
+    assert.equal(fromEnv.cavemanMethod, "mlm");
+    assert.equal(fromEnv.cavemanTimeoutMs, 900);
+    assert.equal(fromEnv.cavemanMaxChars, 3000);
+    const fromOptions = readConfig({ cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL, cavemanMethod: "mlm" });
+    assert.equal(fromOptions.cavemanEnabled, true);
+    assert.equal(fromOptions.cavemanMcpUrl, CAVEMAN_URL);
+    assert.equal(fromOptions.cavemanMethod, "mlm");
+  } finally {
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith("LIBRETRANSLATE_PLUGIN_CAVEMAN_")) delete process.env[key];
+    }
+  }
+});
+
+test("readConfig: an invalid caveman timeout falls back instead of disabling the call", () => {
+  const config = readConfig({ cavemanTimeoutMs: "nope", cavemanMaxChars: -1 });
+  assert.equal(config.cavemanTimeoutMs, 2500);
+  assert.equal(config.cavemanMaxChars, 16000);
+});
+
+test("compressWithCaveman sends the caveman_compress contract and reads content[0].text", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL },
+    async (url, init) => {
+      seen.push({ url, body: JSON.parse(init.body), method: init.method });
+      return cavemanReply("Hello world.");
+    },
+  );
+  const config = readConfig({ cavemanMcpUrl: CAVEMAN_URL, cavemanPreset: "full", cavemanMethod: "mlm" });
+  const out = await compressWithCaveman("Hello world.", "en", config, ctx.fetch);
+  assert.equal(out, "Hello world.");
+  assert.equal(seen[0].url, CAVEMAN_URL);
+  assert.equal(seen[0].method, "POST");
+  assert.deepEqual(seen[0].body, {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "caveman_compress",
+      arguments: { text: "Hello world.", language: "en", preset: "full", mode: "sentence", method: "mlm" },
+    },
+  });
+});
+
+test("caveman runs after translation and replaces the translated prompt with the compressed text", async () => {
+  const order = [];
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL },
+    routedCaveman({
+      translate: (init) => {
+        order.push("translate");
+        assert.equal(JSON.parse(init.body).q, "Bonjour, comment vas-tu ?");
+        return new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 });
+      },
+      caveman: (init) => {
+        order.push("caveman");
+        const args = JSON.parse(init.body).params.arguments;
+        assert.equal(args.text, "Hello, how are you?");
+        assert.equal(args.language, "en");
+        assert.equal(args.method, "nlp");
+        return cavemanReply("Hello, how you?");
+      },
+    }),
+  );
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+  await ctx.hooks.prompt(event);
+
+  assert.deepEqual(order, ["translate", "caveman"]);
+  assert.equal(event.prompt.text, "Hello, how you?");
+});
+
+test("caveman is skipped when cavemanEnabled is false", async () => {
+  const ctx = makeCtx(
+    { enabled: true, cavemanMcpUrl: CAVEMAN_URL },
+    async (url) => {
+      if (url === CAVEMAN_URL) throw new Error("caveman must not be called");
+      return new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 });
+    },
+  );
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+  await ctx.hooks.prompt(event);
+  assert.equal(event.prompt.text, "Hello, how are you?");
+});
+
+test("a failing caveman call leaves the translated text untouched and logs the skip", async () => {
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    const ctx = makeCtx(
+      { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL },
+      routedCaveman({
+        translate: () => new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 }),
+        caveman: () => new Response('{"error":"boom"}', { status: 502 }),
+      }),
+    );
+    await plugin.setup(ctx);
+    const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+    await ctx.hooks.prompt(event);
+    assert.equal(event.prompt.text, "Hello, how are you?");
+    assert.ok(errors.some((line) => line.includes("compression skipped") && line.includes("502")));
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test("a caveman JSON-RPC error leaves the translated text untouched", async () => {
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL },
+    routedCaveman({
+      translate: () => new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 }),
+      caveman: () =>
+        new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "Invalid params" } }),
+          { status: 200 },
+        ),
+    }),
+  );
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+  await ctx.hooks.prompt(event);
+  assert.equal(event.prompt.text, "Hello, how are you?");
+});
+
+test("a caveman timeout leaves the translated text untouched", async () => {
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL, cavemanTimeoutMs: 20 },
+    routedCaveman({
+      translate: () => new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 }),
+      caveman: () =>
+        new Promise((_, reject) => {
+          setTimeout(() => reject(new Error("timeout")), 1000);
+        }),
+    }),
+  );
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+  await ctx.hooks.prompt(event);
+  assert.equal(event.prompt.text, "Hello, how are you?");
+});
+
+test("caveman never sees protected code or table segments and they stay byte-identical", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL },
+    routedCaveman({
+      translate: (init) => {
+        const { q } = JSON.parse(init.body);
+        // Real translation turns French prose into English; the protected
+        // blocks are reconstructed verbatim by the engine.
+        const translated = q
+          .replace("Voici le code", "Here is the code")
+          .replace("et ", "")
+          .replace("la fin.", "the end.");
+        return new Response(JSON.stringify({ translatedText: translated }), { status: 200 });
+      },
+      caveman: (init) => {
+        seen.push(JSON.parse(init.body).params.arguments.text);
+        return cavemanReply("COMPRESSED");
+      },
+    }),
+  );
+  await plugin.setup(ctx);
+  const original = "Voici le code\n```yaml\nkey: value\n```\n| a | b |\n| - | - |\n| 1 | 2 |\net `x` la fin.";
+  const event = { prompt: { text: original } };
+  await ctx.hooks.prompt(event);
+
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].includes("key: value"), false, "fenced block never leaves the host");
+  assert.equal(seen[0].includes("| a | b |"), false, "table never leaves the host");
+  assert.equal(seen[0].includes("`x`"), false, "inline code never leaves the host");
+  assert.match(event.prompt.text, /```yaml\nkey: value\n```/);
+  assert.match(event.prompt.text, /\| a \| b \|\n\| - \| - \|\n\| 1 \| 2 \|/);
+  assert.match(event.prompt.text, /`x`/);
+  assert.match(event.prompt.text, /COMPRESSED/);
+});
+
+test("prose above cavemanMaxChars skips compression and keeps the translated text", async () => {
+  const long = "Bonjour, comment vas-tu ? " + "x".repeat(400);
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL, cavemanMaxChars: 100 },
+    routedCaveman({
+      translate: () => new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 }),
+      caveman: () => {
+        throw new Error("caveman must not be called above the cap");
+      },
+    }),
+  );
+  await plugin.setup(ctx);
+  const event = { prompt: { text: long } };
+  await ctx.hooks.prompt(event);
+  assert.equal(event.prompt.text, "Hello, how are you?");
+});
+
+test("the response leg never calls caveman", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { enabled: true, responseEnabled: true, responseTarget: "fr", responseSource: "en", cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL },
+    async (url, init) => {
+      seen.push(url);
+      if (url === CAVEMAN_URL) throw new Error("caveman must not be reached from the response leg");
+      if (url.endsWith("/translate")) {
+        return new Response(JSON.stringify({ translatedText: "Bonjour le monde." }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ detections: [{ language: "en" }] }), { status: 200 });
+    },
+  );
+  await plugin.setup(ctx);
+  const body = `data: {"id":"c1","choices":[{"index":0,"delta":{"content":"Hello world."}}]}\n\ndata: [DONE]\n\n`;
+  const event = { kind: "primary", sessionID: "s1", response: new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }) };
+  await ctx.hooks["http.response"](event);
+  assert.equal(seen.includes(CAVEMAN_URL), false);
 });
