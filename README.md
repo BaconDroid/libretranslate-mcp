@@ -304,8 +304,9 @@ edit the plugin block can still configure it.
 | `grammariaBinary` | `LIBRETRANSLATE_PLUGIN_GRAMMARIA_BINARY` | `/root/.local/share/opencode/grammaria/grammaria` | Grammaria binary used when `correctEngine: grammaria` |
 | `grammariaData` | `LIBRETRANSLATE_PLUGIN_GRAMMARIA_DATA` | `/root/.local/share/opencode/grammaria/assets/fr` | Grammaria `GRAMMARIA_DATA` directory |
 | `disabledCategories` | `LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES` | `["MISC"]` | LanguageTool-compatible rule category ids (`rule.category.id`) to skip; Grammaria uses the same ids. Array or comma-separated string. Default `MISC` drops the NBSP rule in both engines; `[]` re-enables it |
-| `responseCorrectEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED` | `false` | LanguageTool pass on the reply before response translation; always LanguageTool, not `correctEngine` (Grammaria is French-only) |
-| `responseCorrectLanguage` | `LIBRETRANSLATE_PLUGIN_RESPONSE_LT_LANGUAGE` | `auto` | LanguageTool `language` parameter for the response correction (the deployment sets `en-US`) |
+| `responseCorrectEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED` | `false` | correction pass on the reply before response translation |
+| `responseCorrectEngine` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENGINE` | `languagetool` | `languagetool` or `harper` (local English checker via `harper.js`); independent of `correctEngine` |
+| `responseCorrectLanguage` | `LIBRETRANSLATE_PLUGIN_RESPONSE_LT_LANGUAGE` | `auto` | language/dialect for the response correction (`en-US` selects Harper's American dialect; the deployment sets `en-US`) |
 | `responseEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_ENABLED` | `false` | assistant leg, independent of `enabled` |
 | `responseTarget` | `LIBRETRANSLATE_PLUGIN_RESPONSE_TARGET` | `fr` | language the reply is translated into |
 | `source` | `LIBRETRANSLATE_PLUGIN_SOURCE` | `auto` | prompt-leg source; anything but `auto` skips detection |
@@ -328,10 +329,12 @@ the first suggestion can be wrong (`les chien` -> `le chien` before `les
 chiens`). `disabledCategories` drops whole rule categories before any match is applied
 (LanguageTool ids; Grammaria matches them); the deployment sets `["MISC"]`
 because that category is `FRENCH_WHITESPACE` alone, whose narrow NBSP made the
-engine drop trailing sentences; it is in the default list. The reply correction always goes through
-LanguageTool, regardless of `correctEngine`; `correctEngine` only selects the
-prompt-leg checker. A correction failure is logged, skipped, and translation still runs on
-the original fragment; a translation failure discards the correction and keeps
+engine drop trailing sentences; it is in the default list. The reply correction uses
+`responseCorrectEngine`, independent of `correctEngine`: `languagetool` (default) or
+`harper` for English replies (`harper.js` runs inside the plugin process; it has no
+NBSP rule and its style suggestions are skipped by the same single-suggestion policy).
+A correction failure is logged, skipped, and translation still runs
+on the original fragment; a translation failure discards the correction and keeps
 the original fragment.
 
 Fail-open: any error, or an exhausted leg budget, leaves the text byte-identical;
@@ -345,7 +348,8 @@ instead of failing.
   "enabled": true, "correctEnabled": true, "correctEngine": "grammaria",
   "disabledCategories": ["MISC"],
   "responseEnabled": true, "responseTarget": "fr",
-  "responseCorrectEnabled": true, "responseCorrectLanguage": "en-US"
+  "responseCorrectEnabled": true, "responseCorrectEngine": "harper",
+  "responseCorrectLanguage": "en-US"
 } }] }
 ```
 
@@ -354,7 +358,7 @@ instead of failing.
 | Surface | Prompt leg | Response leg |
 |---|---|---|
 | The user's messages | corrected (LanguageTool or Grammaria), then translated | - |
-| The assistant's replies | - | corrected (LanguageTool), then translated |
+| The assistant's replies | - | corrected (LanguageTool or Harper via `responseCorrectEngine`), then translated |
 | Tool-call deltas (the assistant's commands) | n/a | **never touched** |
 | Reasoning / thinking deltas | n/a | **never touched** |
 | Fenced code, inline code, table rows | **never sent** | **never sent** |
@@ -401,10 +405,11 @@ Known limits: markdown indented code is recognised only when a blank line
 precedes the block (the markdown rule); the SSE rewrite assumes the OpenAI shape
 and passes anything else through.
 
-The plugin is verified by `npm run test:plugin` (63 cases: SSE rewriting with tool
+The plugin is verified by `npm run test:plugin` (67 cases: SSE rewriting with tool
 calls intact, code/table/indented-block protection, subagent exclusion, detect
 short-circuit, forced source, per-fragment fail-open, the retry path, the
-LanguageTool correction pass and the Grammaria client protocol/exit/timeout).
+LanguageTool correction pass, the Grammaria client protocol/exit/timeout and the
+Harper reply correction client).
 
 ## Project layout
 
@@ -434,6 +439,8 @@ plugin/
   *.test.mjs                   node --test suites (63 cases)
   grammaria.js                 managed `grammaria serve` client (prompt correction)
   grammaria.test.mjs           node --test suite for the Grammaria client
+  harper.js                    `harper.js` WebAssembly client (reply correction)
+  harper.test.mjs              node --test suite for the Harper client and reply leg
 tsconfig.json
 Dockerfile                     combined image: MCP + engine shim
 entrypoint-mcp.sh              standalone-MCP container entrypoint (split topology)

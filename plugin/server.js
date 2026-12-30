@@ -2,6 +2,7 @@
 import { collectContent, rewriteSse, responseWith } from "./sse.js";
 import { refineSegments } from "./segments.js";
 import { createGrammariaClient } from "./grammaria.js";
+import { createHarperClient } from "./harper.js";
 
 const DEFAULTS = {
   enabled: false,
@@ -22,6 +23,7 @@ const DEFAULTS = {
   grammariaData: "/root/.local/share/opencode/grammaria/assets/fr",
   disabledCategories: ["MISC"],
   responseCorrectEnabled: false,
+  responseCorrectEngine: "languagetool",
   responseCorrectLanguage: "auto",
 };
 
@@ -95,6 +97,11 @@ function readConfig(options) {
     responseCorrectEnabled: readFlag(
       raw["responseCorrectEnabled"],
       env["LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED"],
+    ),
+    responseCorrectEngine: String(
+      raw["responseCorrectEngine"] ??
+        env["LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENGINE"] ??
+        DEFAULTS.responseCorrectEngine,
     ),
     responseCorrectLanguage: String(
       raw["responseCorrectLanguage"] ??
@@ -226,6 +233,15 @@ export async function correctText(text, config, fetchImpl, grammariaClient) {
   return correctWithLanguageTool(text, config, fetchImpl);
 }
 
+export async function correctResponseText(text, config, fetchImpl, harperClient) {
+  if (String(config.responseCorrectEngine ?? "languagetool").toLowerCase() === "harper") {
+    if (!harperClient) throw new Error("harper correction requested but no client is configured");
+    const matches = await harperClient.check(text, requestTimeout(config));
+    return applyCorrections(text, matches, config.disabledCategories);
+  }
+  return correctWithLanguageTool(text, config, fetchImpl);
+}
+
 async function translateText(text, config, fetchImpl) {
   const parsed = await postJson(
     `${config.url}/translate`,
@@ -291,6 +307,12 @@ const plugin = {
             timeoutMs: config.timeoutMs,
           })
         : null;
+    const harper =
+      config.responseEnabled &&
+      config.responseCorrectEnabled &&
+      String(config.responseCorrectEngine).toLowerCase() === "harper"
+        ? createHarperClient({ language: config.responseCorrectLanguage })
+        : null;
 
     if (!config.enabled && !config.responseEnabled) {
       console.error("[libretranslate-prompt] disabled (set options.enabled / options.responseEnabled)");
@@ -336,7 +358,7 @@ const plugin = {
       console.error(
         `[libretranslate-prompt] response leg: ${config.url} -> ${config.responseTarget} ` +
           `(timeout ${config.timeoutMs} ms, code spans protected)` +
-          (config.responseCorrectEnabled ? `, correct with languagetool first` : ""),
+          (config.responseCorrectEnabled ? `, correct with ${config.responseCorrectEngine} first` : ""),
       );
       await ctx.session.hook("http.response", async (event) => {
         if (event.kind !== "primary") return;
@@ -373,7 +395,7 @@ const plugin = {
           const translated = await refineSegments(text, {
             correct: config.responseCorrectEnabled
               ? (segment) =>
-                  correctWithLanguageTool(
+                  correctResponseText(
                     segment,
                     {
                       ...config,
@@ -381,6 +403,7 @@ const plugin = {
                       deadline: correctDeadline,
                     },
                     fetchImpl,
+                    harper,
                   )
               : undefined,
             translate: (segment) =>
@@ -407,9 +430,18 @@ const plugin = {
       });
     }
 
-    return () => grammaria?.close();
+    return () => {
+      grammaria?.close();
+      harper?.close().catch(() => {});
+    };
   },
 };
 
 export default plugin;
-export { isTranslatable, readConfig, translateText, detectLanguage, isChildSession };
+export {
+  isTranslatable,
+  readConfig,
+  translateText,
+  detectLanguage,
+  isChildSession,
+};
