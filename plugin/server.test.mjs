@@ -958,3 +958,29 @@ test("no decompression hint when compression failed or left the text unchanged",
   await ctx.hooks.prompt(event);
   assert.equal(event.prompt.text, "Hello, how are you?");
 });
+
+test("the negation guard covers the full upstream NEGATION_TOKENS list", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL, cavemanDecompressHint: false },
+    routedCaveman({
+      translate: (init) => new Response(JSON.stringify({ translatedText: JSON.parse(init.body).q }), { status: 200 }),
+      caveman: (init) => {
+        const text = JSON.parse(init.body).params.arguments.text;
+        seen.push(text);
+        return cavemanReply(text);
+      },
+    }),
+  );
+  await plugin.setup(ctx);
+  const original = "Nothing happens. Neither A nor B. Nobody knows. `x` Explain the deployment steps.";
+  const event = { prompt: { text: original } };
+  await ctx.hooks.prompt(event);
+  const all = seen.join("\n");
+  for (const word of ["Nothing", "Neither", "nor", "Nobody"]) {
+    assert.equal(all.toLowerCase().includes(word.toLowerCase()), false, `${word} must not reach caveman`);
+  }
+  assert.match(event.prompt.text, /Nothing happens\./);
+  assert.match(event.prompt.text, /Neither A nor B\./);
+  assert.match(event.prompt.text, /Nobody knows\./);
+});

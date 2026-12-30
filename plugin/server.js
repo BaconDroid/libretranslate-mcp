@@ -300,7 +300,7 @@ export async function compressWithCaveman(text, language, config, fetchImpl) {
 // a placeholder token before compression and restored afterwards, so the rest
 // of the prose still compresses. If the compressor drops a placeholder, the
 // segment is left untouched rather than risking an inverted meaning.
-const NEGATION = /(?:\b(?:not|no|never|without|cannot|can['\u2019]t|couldn['\u2019]t|didn['\u2019]t|doesn['\u2019]t|don['\u2019]t|hadn['\u2019]t|hasn['\u2019]t|haven['\u2019]t|isn['\u2019]t|mustn['\u2019]t|shan['\u2019]t|shouldn['\u2019]t|wasn['\u2019]t|weren['\u2019]t|won['\u2019]t|wouldn['\u2019]t|ne|pas|jamais|sans|aucun|aucune|personne)\b|n['\u2019])/giu;
+const NEGATION = /(?:\b(?:not|no|never|none|nobody|nothing|nowhere|neither|nor|without|cannot|ain['\u2019]t|can['\u2019]t|couldn['\u2019]t|didn['\u2019]t|doesn['\u2019]t|don['\u2019]t|hadn['\u2019]t|hasn['\u2019]t|haven['\u2019]t|isn['\u2019]t|mustn['\u2019]t|shan['\u2019]t|shouldn['\u2019]t|wasn['\u2019]t|weren['\u2019]t|won['\u2019]t|wouldn['\u2019]t|ne|pas|jamais|sans|aucun|aucune|personne|ni|rien|non)\b|n['\u2019]t?\b)/giu;
 
 function negationPlaceholder(index) {
   let n = index;
