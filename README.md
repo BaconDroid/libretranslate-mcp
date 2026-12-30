@@ -316,7 +316,7 @@ edit the plugin block can still configure it.
 | `cavemanEnabled` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_ENABLED` | `false` | compression pass after translation, prompt leg only |
 | `cavemanMcpUrl` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_MCP_URL` | `http://127.0.0.1:3001/mcp` | Caveman MCP endpoint (`POST /mcp`, stateless) |
 | `cavemanPreset` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_PRESET` | `lite` | `lite` / `full` / `ultra` |
-| `cavemanMode` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_MODE` | `text` | `sentence` / `text` (`text` keeps context across the prose, slower) |
+| `cavemanMode` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_MODE` | `sentence` | `sentence` / `text` (`text` keeps context across the prose, slower, must pair with `cavemanMethod: "mlm"`) |
 | `cavemanMethod` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_METHOD` | `nlp` | `nlp` (~100 ms) or `mlm` (~10 s/100 words); `nlp` fits the leg budget |
 | `cavemanTimeoutMs` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_TIMEOUT_MS` | `2500` | per-call cap, further bounded by the remaining leg budget |
 | `cavemanMaxChars` | `LIBRETRANSLATE_PLUGIN_CAVEMAN_MAX_CHARS` | `16000` | prose longer than this skips compression (the stage is left untouched) |
@@ -367,7 +367,7 @@ instead of failing.
   "responseCorrectEnabled": true, "responseCorrectEngine": "harper",
   "responseCorrectLanguage": "en-US",
   "cavemanEnabled": true, "cavemanMcpUrl": "http://192.168.1.69:3001/mcp",
-  "cavemanPreset": "lite", "cavemanMethod": "nlp", "cavemanMode": "text"
+  "cavemanPreset": "lite", "cavemanMethod": "nlp"
 } }] }
 ```
 
