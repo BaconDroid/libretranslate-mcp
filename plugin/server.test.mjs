@@ -443,13 +443,15 @@ test("correctText honours disabledCategories from config", async () => {
   assert.equal(result, "Les enfant joue ?");
 });
 
-test("readConfig reads disabledCategories from the option and the environment", () => {
+test("readConfig reads disabledCategories from the option and the environment, with MISC off by default", () => {
+  assert.deepEqual(readConfig({}).disabledCategories, ["MISC"]);
+  assert.deepEqual(readConfig({ disabledCategories: [] }).disabledCategories, []);
   assert.deepEqual(readConfig({ disabledCategories: ["MISC"] }).disabledCategories, ["MISC"]);
   assert.deepEqual(readConfig({ disabledCategories: "MISC, TYPOGRAPHY" }).disabledCategories, ["MISC", "TYPOGRAPHY"]);
   const previous = process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"];
-  process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"] = "MISC";
+  process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"] = "TYPOGRAPHY";
   try {
-    assert.deepEqual(readConfig({}).disabledCategories, ["MISC"]);
+    assert.deepEqual(readConfig({}).disabledCategories, ["TYPOGRAPHY"]);
   } finally {
     if (previous === undefined) delete process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"];
     else process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"] = previous;

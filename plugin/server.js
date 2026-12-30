@@ -20,7 +20,7 @@ const DEFAULTS = {
   correctLanguage: "auto",
   grammariaBinary: "/root/.local/share/opencode/grammaria/grammaria",
   grammariaData: "/root/.local/share/opencode/grammaria/assets/fr",
-  disabledCategories: [],
+  disabledCategories: ["MISC"],
   responseCorrectEnabled: false,
   responseCorrectLanguage: "auto",
 };

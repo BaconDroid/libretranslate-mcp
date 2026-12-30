@@ -303,7 +303,7 @@ edit the plugin block can still configure it.
 | `correctLanguage` | `LIBRETRANSLATE_PLUGIN_LT_LANGUAGE` | `auto` | LanguageTool `language` parameter |
 | `grammariaBinary` | `LIBRETRANSLATE_PLUGIN_GRAMMARIA_BINARY` | `/root/.local/share/opencode/grammaria/grammaria` | Grammaria binary used when `correctEngine: grammaria` |
 | `grammariaData` | `LIBRETRANSLATE_PLUGIN_GRAMMARIA_DATA` | `/root/.local/share/opencode/grammaria/assets/fr` | Grammaria `GRAMMARIA_DATA` directory |
-| `disabledCategories` | `LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES` | `[]` | LanguageTool-compatible rule category ids (`rule.category.id`) to skip; Grammaria uses the same ids. Array or comma-separated string; `MISC` drops the NBSP rule in both engines |
+| `disabledCategories` | `LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES` | `["MISC"]` | LanguageTool-compatible rule category ids (`rule.category.id`) to skip; Grammaria uses the same ids. Array or comma-separated string. Default `MISC` drops the NBSP rule in both engines; `[]` re-enables it |
 | `responseCorrectEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED` | `false` | LanguageTool pass on the reply before response translation; always LanguageTool, not `correctEngine` (Grammaria is French-only) |
 | `responseCorrectLanguage` | `LIBRETRANSLATE_PLUGIN_RESPONSE_LT_LANGUAGE` | `auto` | LanguageTool `language` parameter for the response correction (the deployment sets `en-US`) |
 | `responseEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_ENABLED` | `false` | assistant leg, independent of `enabled` |
@@ -328,7 +328,7 @@ the first suggestion can be wrong (`les chien` -> `le chien` before `les
 chiens`). `disabledCategories` drops whole rule categories before any match is applied
 (LanguageTool ids; Grammaria matches them); the deployment sets `["MISC"]`
 because that category is `FRENCH_WHITESPACE` alone, whose narrow NBSP made the
-engine drop trailing sentences. The reply correction always goes through
+engine drop trailing sentences; it is in the default list. The reply correction always goes through
 LanguageTool, regardless of `correctEngine`; `correctEngine` only selects the
 prompt-leg checker. A correction failure is logged, skipped, and translation still runs on
 the original fragment; a translation failure discards the correction and keeps
