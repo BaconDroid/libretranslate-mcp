@@ -324,3 +324,12 @@ def test_quickmt_engine_loads_its_own_tokenizers_and_translator(monkeypatch, tmp
     finally:
         monkeypatch.setenv("ENGINE", "opus")
         importlib.reload(mt_lt_shim)
+
+
+def test_quickmt_pieces_splits_sentences_and_keeps_single_sentence():
+    assert mt_lt_shim.quickmt_pieces("Bonjour, comment vas-tu ? Je suis content de te voir.") == [
+        "Bonjour, comment vas-tu ?",
+        "Je suis content de te voir.",
+    ]
+    assert mt_lt_shim.quickmt_pieces("Bonjour le monde.") == ["Bonjour le monde."]
+    assert mt_lt_shim.quickmt_pieces("A. B. C.") == ["A.", "B.", "C."]

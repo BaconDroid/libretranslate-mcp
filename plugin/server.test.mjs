@@ -28,6 +28,19 @@ function okFetch(translatedText) {
   return async () => new Response(JSON.stringify({ translatedText }), { status: 200 });
 }
 
+const MCP_URL = "http://lt.test/mcp";
+
+function mcpCheck(matches = []) {
+  return new Response(
+    JSON.stringify({ jsonrpc: "2.0", id: 1, result: { structuredContent: { matches } } }),
+    { status: 200 },
+  );
+}
+
+function mcpArgs(init) {
+  return JSON.parse(init.body).params.arguments;
+}
+
 test("disabled by default: no hook is registered", async () => {
   const ctx = makeCtx({}, okFetch("x"));
   await plugin.setup(ctx);
@@ -235,19 +248,19 @@ test("correction runs before translation and feeds the corrected prose to the tr
   const offset = text.indexOf("ca");
   const calls = [];
   const ctx = makeCtx(
-    { enabled: true, correctEnabled: true, languageToolUrl: "http://lt.test/v2" },
+    { enabled: true, correctEnabled: true, languageToolMcpUrl: MCP_URL },
     async (url, init) => {
       calls.push({ url, init });
-      if (url === "http://lt.test/v2/check") {
-        const matches = [
+      if (url === MCP_URL) {
+        return mcpCheck([
           {
             offset,
             length: 2,
-            replacements: [{ value: "ça" }, { value: "CA" }],
-            rule: { issueType: "misspelling" },
+            suggestions: ["ça", "CA"],
+            category: "SPELLING",
+            ruleId: "TEST_SPELLING",
           },
-        ];
-        return new Response(JSON.stringify({ matches }), { status: 200 });
+        ]);
       }
       const body = JSON.parse(init.body);
       return new Response(JSON.stringify({ translatedText: `EN(${body.q.trim()})` }), { status: 200 });
@@ -259,13 +272,10 @@ test("correction runs before translation and feeds the corrected prose to the tr
   await ctx.hooks.prompt(event);
 
   assert.equal(calls.length, 2);
-  assert.equal(calls[0].url, "http://lt.test/v2/check");
+  assert.equal(calls[0].url, MCP_URL);
   assert.equal(calls[0].init.method, "POST");
-  assert.match(calls[0].init.headers["Content-Type"], /application\/x-www-form-urlencoded/);
-  assert.equal(
-    calls[0].init.body,
-    new URLSearchParams({ text, language: "auto" }).toString(),
-  );
+  assert.match(calls[0].init.headers["Content-Type"], /application\/json/);
+  assert.deepEqual(mcpArgs(calls[0].init), { text, language: "auto", engine: "grammaria" });
   assert.equal(JSON.parse(calls[1].init.body).q, "Bonjour, ça marche bien.");
   assert.equal(event.prompt.text, "EN(Bonjour, ça marche bien.)");
 });
@@ -276,9 +286,9 @@ test("a LanguageTool outage is logged, skipped, and translation still runs on th
   console.error = (...args) => errors.push(args.join(" "));
   try {
     const ctx = makeCtx(
-      { enabled: true, correctEnabled: true, languageToolUrl: "http://lt.test/v2" },
+      { enabled: true, correctEnabled: true, languageToolMcpUrl: MCP_URL },
       async (url) => {
-        if (url === "http://lt.test/v2/check") {
+        if (url === MCP_URL) {
           return new Response('{"error":"down"}', { status: 503 });
         }
         return new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 });
@@ -299,10 +309,10 @@ test("a LanguageTool outage is logged, skipped, and translation still runs on th
 test("a hanging LanguageTool does not starve the translation stage", async () => {
   const seen = [];
   const ctx = makeCtx(
-    { enabled: true, correctEnabled: true, timeoutMs: 200, languageToolUrl: "http://lt.test/v2" },
+    { enabled: true, correctEnabled: true, timeoutMs: 200, languageToolMcpUrl: MCP_URL },
     async (url, init) => {
       seen.push(url);
-      if (url === "http://lt.test/v2/check") {
+      if (url === MCP_URL) {
         await new Promise((_, reject) => {
           const timer = setTimeout(() => reject(new Error("timeout")), 1000);
           init.signal.addEventListener(
@@ -331,18 +341,18 @@ test("a translation failure after correction leaves the original prompt untouche
   const text = "Bonjour, ca marche bien.";
   const offset = text.indexOf("ca");
   const ctx = makeCtx(
-    { enabled: true, correctEnabled: true, languageToolUrl: "http://lt.test/v2" },
+    { enabled: true, correctEnabled: true, languageToolMcpUrl: MCP_URL },
     async (url) => {
-      if (url === "http://lt.test/v2/check") {
-        const matches = [
+      if (url === MCP_URL) {
+        return mcpCheck([
           {
             offset,
             length: 2,
-            replacements: [{ value: "ça" }],
-            rule: { issueType: "misspelling" },
+            suggestions: ["ça"],
+            category: "SPELLING",
+            ruleId: "TEST_SPELLING",
           },
-        ];
-        return new Response(JSON.stringify({ matches }), { status: 200 });
+        ]);
       }
       return new Response('{"error":"down"}', { status: 503 });
     },
@@ -358,11 +368,11 @@ test("a translation failure after correction leaves the original prompt untouche
 test("LanguageTool never sees protected code segments", async () => {
   const seen = [];
   const ctx = makeCtx(
-    { enabled: true, correctEnabled: true, languageToolUrl: "http://lt.test/v2" },
+    { enabled: true, correctEnabled: true, languageToolMcpUrl: MCP_URL },
     async (url, init) => {
-      if (url === "http://lt.test/v2/check") {
-        seen.push(new URLSearchParams(init.body).get("text"));
-        return new Response('{"matches":[]}', { status: 200 });
+      if (url === MCP_URL) {
+        seen.push(mcpArgs(init).text);
+        return mcpCheck([]);
       }
       return new Response(JSON.stringify({ translatedText: "EN" }), { status: 200 });
     },
@@ -425,84 +435,116 @@ test("correctText honours disabledCategories from config", async () => {
     {
       offset: 15,
       length: 2,
-      replacements: [{ value: "\u202f?" }],
-      rule: { id: "FRENCH_WHITESPACE", issueType: "uncategorized", category: { id: "MISC" } },
+      suggestions: ["\u202f?"],
+      category: "MISC",
+      ruleId: "FRENCH_WHITESPACE",
     },
   ];
   const result = await correctText(
     "Les enfant joue ?",
     {
-      languageToolUrl: "http://lt.test/v2",
+      languageToolMcpUrl: MCP_URL,
       correctLanguage: "fr",
       timeoutMs: 1000,
       disabledCategories: ["MISC"],
     },
-    async () => new Response(JSON.stringify({ matches }), { status: 200 }),
+    async () => mcpCheck(matches),
   );
 
   assert.equal(result, "Les enfant joue ?");
 });
 
-test("readConfig reads disabledCategories from the option and the environment", () => {
+test("readConfig reads disabledCategories from the option and the environment, with MISC off by default", () => {
+  assert.deepEqual(readConfig({}).disabledCategories, ["MISC"]);
+  assert.deepEqual(readConfig({ disabledCategories: [] }).disabledCategories, []);
   assert.deepEqual(readConfig({ disabledCategories: ["MISC"] }).disabledCategories, ["MISC"]);
   assert.deepEqual(readConfig({ disabledCategories: "MISC, TYPOGRAPHY" }).disabledCategories, ["MISC", "TYPOGRAPHY"]);
   const previous = process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"];
-  process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"] = "MISC";
+  process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"] = "TYPOGRAPHY";
   try {
-    assert.deepEqual(readConfig({}).disabledCategories, ["MISC"]);
+    assert.deepEqual(readConfig({}).disabledCategories, ["TYPOGRAPHY"]);
   } finally {
     if (previous === undefined) delete process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"];
     else process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"] = previous;
   }
 });
 
-test("correctText fails loudly on a malformed LanguageTool body", async () => {
+test("correctText fails loudly on a malformed LanguageTool MCP body", async () => {
   await assert.rejects(
     () =>
       correctText(
         "Bonjour",
-        { languageToolUrl: "http://lt.test/v2", correctLanguage: "fr", timeoutMs: 1000 },
+        { languageToolMcpUrl: MCP_URL, correctLanguage: "fr", timeoutMs: 1000 },
         async () => new Response('{"nope":true}', { status: 200 }),
       ),
-    /no matches array/,
+    /no structuredContent\.matches/,
   );
 });
 
-test("correctText uses grammaria when configured and applies its matches", async () => {
-  const calls = [];
-  const fakeClient = {
-    async check(text, timeoutMs) {
-      calls.push({ text, timeoutMs });
-      return [
-        {
-          offset: 0,
-          length: 5,
-          replacements: [{ value: "Bonjour" }],
-          rule: { id: "STUB", issueType: "uncategorized", category: { id: "AGREEMENT" } },
-        },
-        {
-          offset: 5,
-          length: 1,
-          replacements: [{ value: "\u202f?" }],
-          rule: { id: "FRENCH_WHITESPACE", issueType: "uncategorized", category: { id: "MISC" } },
-        },
-      ];
-    },
-  };
-  const result = await correctText(
-    "Salut ?",
-    {
-      correctEngine: "grammaria",
-      correctLanguage: "fr",
-      timeoutMs: 1000,
-      disabledCategories: ["MISC"],
-    },
-    async () => {
-      throw new Error("fetch must not be called for grammaria");
-    },
-    fakeClient,
-  );
 
-  assert.equal(result, "Bonjour ?");
-  assert.deepEqual(calls, [{ text: "Salut ?", timeoutMs: 1000 }]);
+test("a language detected by the correction MCP is passed to /translate as the source", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { enabled: true, correctEnabled: true, languageToolMcpUrl: "http://lt-mcp.test/mcp" },
+    async (url, init) => {
+      if (url === "http://lt-mcp.test/mcp") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              structuredContent: {
+                detectedLanguage: "French",
+                detectedLanguageCode: "fr",
+                matches: [],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      seen.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ translatedText: "Hello" }), { status: 200 });
+    },
+  );
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+  await ctx.hooks.prompt(event);
+
+  assert.equal(event.prompt.text, "Hello");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].source, "fr");
+  assert.equal(seen[0].target, "en");
+});
+
+
+test("a region-tagged detected language is reduced to the base code the translate endpoint knows", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { responseEnabled: true, responseTarget: "fr", responseSource: "auto", responseCorrectEnabled: true, responseCorrectLanguage: "en-US", responseCorrectEngine: "harper", languageToolMcpUrl: "http://lt-mcp.test/mcp" },
+    async (url, init) => {
+      if (url.endsWith("/detect")) {
+        return new Response(JSON.stringify({ detections: [{ language: "en" }] }), { status: 200 });
+      }
+      if (url === "http://lt-mcp.test/mcp") {
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: 1, result: { structuredContent: { detectedLanguage: "English (US)", detectedLanguageCode: "en-US", matches: [] } } }),
+          { status: 200 },
+        );
+      }
+      seen.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ translatedText: "Bonjour." }), { status: 200 });
+    },
+  );
+  await plugin.setup(ctx);
+  const body = `data: {"id":"c1","choices":[{"index":0,"delta":{"content":"Hello there."}}]}
+
+data: [DONE]
+
+`;
+  const event = { kind: "primary", sessionID: "s1", response: new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }) };
+  await ctx.hooks["http.response"](event);
+
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].source, "en");
 });

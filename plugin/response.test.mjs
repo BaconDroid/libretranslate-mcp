@@ -206,8 +206,9 @@ test("a slow stream still gets translated: the budget starts after buffering", a
   assert.match(await event.response.text(), /Bonjour le monde/);
 });
 
-test("the response leg corrects English with LanguageTool when enabled", async () => {
+test("the response leg corrects English with Harper through the LanguageTool MCP", async () => {
   const calls = [];
+  const mcpUrl = "http://lt.test/mcp";
   const ctx = makeCtx(
     {
       responseEnabled: true,
@@ -215,16 +216,35 @@ test("the response leg corrects English with LanguageTool when enabled", async (
       responseSource: "en",
       responseCorrectEnabled: true,
       responseCorrectLanguage: "en-US",
-      languageToolUrl: "http://lt.test/v2",
+      languageToolMcpUrl: mcpUrl,
     },
     {
       fetchImpl: async (url, init) => {
         calls.push(url);
-        if (url.endsWith("/check")) {
-          const body = init.body;
-          assert.match(body, /language=en-US/);
-          const match = { offset: 0, length: 5, replacements: [{ value: "Hello" }], rule: { id: "CASING", issueType: "uncategorized", category: { id: "CASING" } } };
-          return jsonResponse({ matches: [match] });
+        if (url === mcpUrl) {
+          const body = JSON.parse(init.body);
+          assert.deepEqual(body.params.arguments, {
+            text: "hello world.",
+            language: "en-US",
+            engine: "harper",
+          });
+          return jsonResponse({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              structuredContent: {
+                matches: [
+                  {
+                    offset: 0,
+                    length: 5,
+                    suggestions: ["Hello"],
+                    category: "TYPOGRAPHY",
+                    ruleId: "HARPER_TYPOGRAPHY",
+                  },
+                ],
+              },
+            },
+          });
         }
         const body = JSON.parse(init.body);
         return jsonResponse({ translatedText: `FR(${body.q})` });
@@ -238,7 +258,7 @@ test("the response leg corrects English with LanguageTool when enabled", async (
 
   const out = await event.response.text();
   assert.match(out, /FR\(Hello world\.\)/);
-  assert.equal(calls[0], "http://lt.test/v2/check");
+  assert.equal(calls[0], mcpUrl);
   assert.equal(calls[1], "http://127.0.0.1:8787/translate");
 });
 

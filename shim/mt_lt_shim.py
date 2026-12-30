@@ -184,6 +184,15 @@ def as_text(value):
     return value if isinstance(value, str) else ""
 
 
+def quickmt_pieces(q):
+    """Split on sentence ends: the quickmt model drops trailing sentences when a
+    single input holds several, so each sentence is translated on its own."""
+    pieces = [piece for piece in re.split(r"(?<=[.!?\u2026])\s+", q.strip()) if piece.strip()]
+    if len(pieces) <= 1:
+        return [q]
+    return pieces
+
+
 def translate_text(q, source, target):
     kind, payload = load_engine()
     if kind == "versor":
@@ -191,10 +200,12 @@ def translate_text(q, source, target):
 
     if kind == "quickmt":
         src_sp, tgt_sp, translator = payload[(source, target)]
-        tokens = src_sp.encode(q, out_type=str)
-        result = translator.translate_batch([tokens], beam_size=4, max_batch_size=32)
-        text = tgt_sp.decode(result[0].hypotheses[0]).strip()
-        return text
+        outputs = []
+        for piece in quickmt_pieces(q):
+            tokens = src_sp.encode(piece, out_type=str)
+            result = translator.translate_batch([tokens], beam_size=4, max_batch_size=32)
+            outputs.append(tgt_sp.decode(result[0].hypotheses[0]).strip())
+        return " ".join(outputs)
 
     import torch
 
