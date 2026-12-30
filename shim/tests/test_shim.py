@@ -268,8 +268,7 @@ def test_unknown_engine_fails_loudly():
 
 def test_quickmt_engine_loads_its_own_tokenizers_and_translator(monkeypatch, tmp_path):
     import importlib
-    import sentencepiece
-    import ctranslate2
+    import types
 
     class FakeTokenizer:
         def __init__(self, model_file):
@@ -305,8 +304,12 @@ def test_quickmt_engine_loads_its_own_tokenizers_and_translator(monkeypatch, tmp
         calls["ct2"].append((path, kwargs))
         return FakeTranslator(path, **kwargs)
 
-    monkeypatch.setattr(sentencepiece, "SentencePieceProcessor", fake_spm)
-    monkeypatch.setattr(ctranslate2, "Translator", fake_ct2)
+    sentencepiece = types.ModuleType("sentencepiece")
+    sentencepiece.SentencePieceProcessor = fake_spm
+    ctranslate2 = types.ModuleType("ctranslate2")
+    ctranslate2.Translator = fake_ct2
+    monkeypatch.setitem(sys.modules, "sentencepiece", sentencepiece)
+    monkeypatch.setitem(sys.modules, "ctranslate2", ctranslate2)
     monkeypatch.setenv("ENGINE", "quickmt")
     monkeypatch.setenv("QUICKMT_DIR", str(tmp_path))
     try:
