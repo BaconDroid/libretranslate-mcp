@@ -246,9 +246,11 @@ combined deployment needs no separate LibreTranslate container:
 
 The engine listens on loopback `5000` inside the container; only the MCP port
 `8787` is published. Engine selection is `ENGINE=quickmt|opus|versor`; the
-default is `quickmt`. Models are never bundled in the image - they are
-downloaded/mounted into the models volume, so their licences stay with the user
-(see [`NOTICE.md`](NOTICE.md)).
+default is `quickmt`. Quickmt input is split on sentence boundaries before
+translation because the raw model truncates multi-sentence input; sentences are
+therefore translated one at a time without shared context. Models are never
+bundled in the image - they are downloaded/mounted into the models volume, so
+their licences stay with the user (see [`NOTICE.md`](NOTICE.md)).
 
 ## Which languages are available
 
@@ -282,7 +284,8 @@ in the tool error. Call `languages` to see reality.
 
 `plugin/server.js` is an OpenCode plugin with **two independently switchable
 legs**: `enabled` optionally corrects and then translates the user's text at
-admission (`correctEnabled` adds the LanguageTool pass), `responseEnabled`
+admission (`correctEnabled` adds the correction pass, LanguageTool or Grammaria
+via `correctEngine`), `responseEnabled`
 rewrites the assistant's reply in the provider stream. All are off by default.
 
 Every option also reads an environment variable, so a deployment that cannot
@@ -300,9 +303,9 @@ edit the plugin block can still configure it.
 | `correctLanguage` | `LIBRETRANSLATE_PLUGIN_LT_LANGUAGE` | `auto` | LanguageTool `language` parameter |
 | `grammariaBinary` | `LIBRETRANSLATE_PLUGIN_GRAMMARIA_BINARY` | `/root/.local/share/opencode/grammaria/grammaria` | Grammaria binary used when `correctEngine: grammaria` |
 | `grammariaData` | `LIBRETRANSLATE_PLUGIN_GRAMMARIA_DATA` | `/root/.local/share/opencode/grammaria/assets/fr` | Grammaria `GRAMMARIA_DATA` directory |
-| `disabledCategories` | `LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES` | `[]` | category ids to skip before applying corrections (array or comma-separated string); `MISC` drops the NBSP rule in both engines |
-| `responseCorrectEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED` | `false` | LanguageTool pass on the reply before response translation |
-| `responseCorrectLanguage` | `LIBRETRANSLATE_PLUGIN_RESPONSE_LT_LANGUAGE` | `auto` | LanguageTool `language` parameter for the response correction |
+| `disabledCategories` | `LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES` | `[]` | LanguageTool-compatible rule category ids (`rule.category.id`) to skip; Grammaria uses the same ids. Array or comma-separated string; `MISC` drops the NBSP rule in both engines |
+| `responseCorrectEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED` | `false` | LanguageTool pass on the reply before response translation; always LanguageTool, not `correctEngine` (Grammaria is French-only) |
+| `responseCorrectLanguage` | `LIBRETRANSLATE_PLUGIN_RESPONSE_LT_LANGUAGE` | `auto` | LanguageTool `language` parameter for the response correction (the deployment sets `en-US`) |
 | `responseEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_ENABLED` | `false` | assistant leg, independent of `enabled` |
 | `responseTarget` | `LIBRETRANSLATE_PLUGIN_RESPONSE_TARGET` | `fr` | language the reply is translated into |
 | `source` | `LIBRETRANSLATE_PLUGIN_SOURCE` | `auto` | prompt-leg source; anything but `auto` skips detection |
@@ -322,10 +325,12 @@ case-preserving diacritic fix (`ca` -> `ça`). Unknown-word guesses are skipped
 because `FR_SPELLING_RULE` offers dictionary replacements for names and slang
 (`Flaresolverr`, `leak`), and multi-choice grammar matches are skipped because
 the first suggestion can be wrong (`les chien` -> `le chien` before `les
-chiens`). `disabledCategories` drops whole LanguageTool categories before any
-match is applied; the deployment sets `["MISC"]` because that category is
-`FRENCH_WHITESPACE` alone, whose narrow NBSP made the engine drop trailing
-sentences. A correction failure is logged, skipped, and translation still runs on
+chiens`). `disabledCategories` drops whole rule categories before any match is applied
+(LanguageTool ids; Grammaria matches them); the deployment sets `["MISC"]`
+because that category is `FRENCH_WHITESPACE` alone, whose narrow NBSP made the
+engine drop trailing sentences. The reply correction always goes through
+LanguageTool, regardless of `correctEngine`; `correctEngine` only selects the
+prompt-leg checker. A correction failure is logged, skipped, and translation still runs on
 the original fragment; a translation failure discards the correction and keeps
 the original fragment.
 
@@ -348,8 +353,8 @@ instead of failing.
 
 | Surface | Prompt leg | Response leg |
 |---|---|---|
-| The user's messages | corrected, then translated | - |
-| The assistant's replies | — | translated |
+| The user's messages | corrected (LanguageTool or Grammaria), then translated | - |
+| The assistant's replies | - | corrected (LanguageTool), then translated |
 | Tool-call deltas (the assistant's commands) | n/a | **never touched** |
 | Reasoning / thinking deltas | n/a | **never touched** |
 | Fenced code, inline code, table rows | **never sent** | **never sent** |
@@ -398,8 +403,8 @@ and passes anything else through.
 
 The plugin is verified by `npm run test:plugin` (63 cases: SSE rewriting with tool
 calls intact, code/table/indented-block protection, subagent exclusion, detect
-short-circuit, forced source, per-fragment fail-open, the retry path and the
-LanguageTool correction pass).
+short-circuit, forced source, per-fragment fail-open, the retry path, the
+LanguageTool correction pass and the Grammaria client protocol/exit/timeout).
 
 ## Project layout
 
@@ -427,6 +432,8 @@ plugin/
   sse.js                       provider-SSE rewrite: text only, tool calls intact
   segments.js                  code spans protected from the engine
   *.test.mjs                   node --test suites (63 cases)
+  grammaria.js                 managed `grammaria serve` client (prompt correction)
+  grammaria.test.mjs           node --test suite for the Grammaria client
 tsconfig.json
 Dockerfile                     combined image: MCP + engine shim
 entrypoint-mcp.sh              standalone-MCP container entrypoint (split topology)
