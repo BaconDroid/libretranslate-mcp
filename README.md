@@ -396,16 +396,19 @@ bad fragment must not cancel the reply. Observed live before this rule existed -
 a single `400` left a whole reply untranslated.
 
 Fragment-level fallback: when a translation call fails and no source was forced,
-it is retried once with the language the leg expects (prompt -> `responseTarget`,
-response -> `target`). langdetect misclassifies short lines - a 17-character
-French line came back as Italian, which the shim refuses - and the retry turns
-that into a translation instead of an untranslated fragment.
+it is retried once with the leg's configured fallback source (`fallbackSource` on
+the prompt leg, `responseFallbackSource` on the reply leg; unset means no retry).
+Separately, when correction runs and returns LanguageTool's detected language
+(its `detectedLanguageCode`, reduced to the base code: `en-US` -> `en`), that
+language is passed to `/translate` as the source instead of `auto`, so langdetect
+in the shim is not asked twice for the same segment and short lines it
+misclassifies keep the correction engine's verdict.
 
 Known limits: markdown indented code is recognised only when a blank line
 precedes the block (the markdown rule); the SSE rewrite assumes the OpenAI shape
 and passes anything else through.
 
-The plugin is verified by `npm run test:plugin` (63 cases: SSE rewriting with tool
+The plugin is verified by `npm run test:plugin` (61 cases: SSE rewriting with tool
 calls intact, code/table/indented-block protection, subagent exclusion, detect
 short-circuit, forced source, per-fragment fail-open, the retry path and the
 LanguageTool correction pass).

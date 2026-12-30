@@ -207,7 +207,7 @@ function toLanguageToolMatches(matches) {
   }));
 }
 
-export async function correctWithLanguageToolMcp(
+export async function correctWithLanguageToolMcpDetailed(
   text,
   config,
   fetchImpl,
@@ -259,7 +259,33 @@ export async function correctWithLanguageToolMcp(
       `LanguageTool MCP returned no structuredContent.matches: ${JSON.stringify(parsed).slice(0, 200)}`,
     );
   }
-  return applyCorrections(text, toLanguageToolMatches(matches), config.disabledCategories);
+  const rawLanguage =
+    typeof result?.structuredContent?.detectedLanguageCode === "string"
+      ? result.structuredContent.detectedLanguageCode
+      : null;
+  // Region tags (en-US) are reduced to the base code the translate endpoint knows.
+  const detectedLanguage = rawLanguage ? rawLanguage.split(/[-_]/)[0].toLowerCase() : null;
+  return {
+    text: applyCorrections(text, toLanguageToolMatches(matches), config.disabledCategories),
+    detectedLanguage,
+  };
+}
+
+export async function correctWithLanguageToolMcp(
+  text,
+  config,
+  fetchImpl,
+  engine = config.correctEngine,
+  language = config.correctLanguage,
+) {
+  const { text: corrected } = await correctWithLanguageToolMcpDetailed(
+    text,
+    config,
+    fetchImpl,
+    engine,
+    language,
+  );
+  return corrected;
 }
 
 export async function correctText(text, config, fetchImpl) {
@@ -353,13 +379,29 @@ const plugin = {
         if (!isTranslatable(original)) return;
         if (await isChildSession(ctx, parents, event.sessionID)) return;
         try {
+          let detectedSource = null;
           const translated = await refineSegments(original, {
             correct: config.correctEnabled
-              ? (segment) =>
-                  correctText(segment, { ...config, deadline: correctDeadline }, fetchImpl)
+              ? async (segment) => {
+                  const { text: corrected, detectedLanguage } = await correctWithLanguageToolMcpDetailed(
+                    segment,
+                    { ...config, deadline: correctDeadline },
+                    fetchImpl,
+                    config.correctEngine,
+                    config.correctLanguage,
+                  );
+                  detectedSource = detectedLanguage ?? detectedSource;
+                  return corrected;
+                }
               : undefined,
-            translate: (segment) =>
-              translateWithFallback(segment, { ...config, deadline }, fetchImpl, config.fallbackSource),
+            translate: (segment) => {
+              const known = detectedSource && detectedSource !== config.target ? detectedSource : null;
+              const source = (config.source ?? "auto") === "auto" && known ? known : config.source;
+              const translationConfig = source && source !== (config.source ?? "auto")
+                ? { ...config, source, deadline }
+                : { ...config, deadline };
+              return translateWithFallback(segment, translationConfig, fetchImpl, config.fallbackSource);
+            },
             onError: (stage, error) => {
               const message = error instanceof Error ? error.message : String(error);
               console.error(`[libretranslate-prompt] ${stage} skipped, left untouched: ${message}`);
@@ -414,25 +456,33 @@ const plugin = {
               return;
             }
           }
+          let detectedSource = null;
           const translated = await refineSegments(text, {
             correct: config.responseCorrectEnabled
-              ? (segment) =>
-                  correctResponseText(
-                    segment,
-                    {
-                      ...config,
-                      deadline: correctDeadline,
-                    },
-                    fetchImpl,
-                  )
+              ? async (segment) => {
+                  const { text: corrected, detectedLanguage } =
+                    await correctWithLanguageToolMcpDetailed(
+                      segment,
+                      { ...config, deadline: correctDeadline },
+                      fetchImpl,
+                      config.responseCorrectEngine,
+                      config.responseCorrectLanguage,
+                    );
+                  detectedSource = detectedLanguage ?? detectedSource;
+                  return corrected;
+                }
               : undefined,
-            translate: (segment) =>
-              translateWithFallback(
+            translate: (segment) => {
+              const known = detectedSource && detectedSource !== config.responseTarget ? detectedSource : null;
+              const source =
+                (config.responseSource ?? "auto") === "auto" && known ? known : config.responseSource;
+              return translateWithFallback(
                 segment,
-                { ...config, source: config.responseSource, target: config.responseTarget, deadline },
+                { ...config, source, target: config.responseTarget, deadline },
                 fetchImpl,
                 config.responseFallbackSource,
-              ),
+              );
+            },
             onError: (stage, error) => {
               const message = error instanceof Error ? error.message : String(error);
               console.error(`[libretranslate-prompt] response ${stage} skipped, left untouched: ${message}`);

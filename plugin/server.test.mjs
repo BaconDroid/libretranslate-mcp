@@ -481,3 +481,70 @@ test("correctText fails loudly on a malformed LanguageTool MCP body", async () =
   );
 });
 
+
+test("a language detected by the correction MCP is passed to /translate as the source", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { enabled: true, correctEnabled: true, languageToolMcpUrl: "http://lt-mcp.test/mcp" },
+    async (url, init) => {
+      if (url === "http://lt-mcp.test/mcp") {
+        return new Response(
+          JSON.stringify({
+            jsonrpc: "2.0",
+            id: 1,
+            result: {
+              structuredContent: {
+                detectedLanguage: "French",
+                detectedLanguageCode: "fr",
+                matches: [],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      seen.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ translatedText: "Hello" }), { status: 200 });
+    },
+  );
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+  await ctx.hooks.prompt(event);
+
+  assert.equal(event.prompt.text, "Hello");
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].source, "fr");
+  assert.equal(seen[0].target, "en");
+});
+
+
+test("a region-tagged detected language is reduced to the base code the translate endpoint knows", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { responseEnabled: true, responseTarget: "fr", responseSource: "auto", responseCorrectEnabled: true, responseCorrectLanguage: "en-US", responseCorrectEngine: "harper", languageToolMcpUrl: "http://lt-mcp.test/mcp" },
+    async (url, init) => {
+      if (url.endsWith("/detect")) {
+        return new Response(JSON.stringify({ detections: [{ language: "en" }] }), { status: 200 });
+      }
+      if (url === "http://lt-mcp.test/mcp") {
+        return new Response(
+          JSON.stringify({ jsonrpc: "2.0", id: 1, result: { structuredContent: { detectedLanguage: "English (US)", detectedLanguageCode: "en-US", matches: [] } } }),
+          { status: 200 },
+        );
+      }
+      seen.push(JSON.parse(init.body));
+      return new Response(JSON.stringify({ translatedText: "Bonjour." }), { status: 200 });
+    },
+  );
+  await plugin.setup(ctx);
+  const body = `data: {"id":"c1","choices":[{"index":0,"delta":{"content":"Hello there."}}]}
+
+data: [DONE]
+
+`;
+  const event = { kind: "primary", sessionID: "s1", response: new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } }) };
+  await ctx.hooks["http.response"](event);
+
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].source, "en");
+});
