@@ -284,9 +284,11 @@ in the tool error. Call `languages` to see reality.
 
 `plugin/server.js` is an OpenCode plugin with **two independently switchable
 legs**: `enabled` optionally corrects and then translates the user's text at
-admission (`correctEnabled` adds the LanguageTool correction pass),
-`responseEnabled`
-rewrites the assistant's reply in the provider stream. All are off by default.
+admission (`correctEnabled` adds a correction pass through the LanguageTool MCP
+`lt_check_text` tool), `responseEnabled` rewrites the assistant's reply in the
+provider stream (corrected through the same MCP tool). All are off by default.
+The prompt leg defaults to the `grammaria` engine and the response leg to
+`harper` (English), both served by the LanguageTool MCP container.
 
 Every option also reads an environment variable, so a deployment that cannot
 edit the plugin block can still configure it.
@@ -297,12 +299,14 @@ edit the plugin block can still configure it.
 | `url` | `LIBRETRANSLATE_PLUGIN_URL` | `http://127.0.0.1:8787` | this server's plain-JSON face |
 | `target` | `LIBRETRANSLATE_PLUGIN_TARGET` | `en` | |
 | `timeoutMs` | `LIBRETRANSLATE_PLUGIN_TIMEOUT_MS` | `5000` | budget for a whole leg, not per request; correction gets at most half |
-| `correctEnabled` | `LIBRETRANSLATE_PLUGIN_CORRECT_ENABLED` | `false` | LanguageTool correction pass before translation, prompt leg only |
-| `languageToolUrl` | `LIBRETRANSLATE_PLUGIN_LT_URL` | `http://127.0.0.1:8010/v2` | LanguageTool API base; `/check` is appended |
-| `correctLanguage` | `LIBRETRANSLATE_PLUGIN_LT_LANGUAGE` | `auto` | LanguageTool `language` parameter |
-| `disabledCategories` | `LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES` | `["MISC"]` | LanguageTool rule category ids (`rule.category.id`) to skip. Array or comma-separated string. Default `MISC` drops the NBSP rule; `[]` re-enables it |
-| `responseCorrectEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED` | `false` | LanguageTool correction pass on the reply before response translation |
-| `responseCorrectLanguage` | `LIBRETRANSLATE_PLUGIN_RESPONSE_LT_LANGUAGE` | `auto` | LanguageTool `language` parameter for the response correction (the deployment sets `en-US`) |
+| `correctEnabled` | `LIBRETRANSLATE_PLUGIN_CORRECT_ENABLED` | `false` | correction pass before translation, prompt leg only |
+| `languageToolMcpUrl` | `LIBRETRANSLATE_PLUGIN_LT_MCP_URL` | `http://127.0.0.1:3456/mcp` | LanguageTool MCP Streamable HTTP endpoint |
+| `correctEngine` | `LIBRETRANSLATE_PLUGIN_CORRECT_ENGINE` | `grammaria` | engine passed to `lt_check_text` on the prompt leg (`grammaria`, `languagetool`, `harper`) |
+| `correctLanguage` | `LIBRETRANSLATE_PLUGIN_LT_LANGUAGE` | `auto` | `language` argument for the prompt correction |
+| `disabledCategories` | `LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES` | `["MISC"]` | MCP match categories to skip (e.g. `STYLE`, `TYPOGRAPHY`); array or comma-separated string. NBSP rules are already off by default inside the MCP engines |
+| `responseCorrectEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED` | `false` | correction pass on the reply before response translation |
+| `responseCorrectEngine` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENGINE` | `harper` | engine passed to `lt_check_text` on the response leg |
+| `responseCorrectLanguage` | `LIBRETRANSLATE_PLUGIN_RESPONSE_LT_LANGUAGE` | `auto` | `language`/dialect argument for the response correction (the deployment sets `en-US`) |
 | `responseEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_ENABLED` | `false` | assistant leg, independent of `enabled` |
 | `responseTarget` | `LIBRETRANSLATE_PLUGIN_RESPONSE_TARGET` | `fr` | language the reply is translated into |
 | `source` | `LIBRETRANSLATE_PLUGIN_SOURCE` | `auto` | prompt-leg source; anything but `auto` skips detection |
@@ -322,14 +326,15 @@ case-preserving diacritic fix (`ca` -> `ça`). Unknown-word guesses are skipped
 because `FR_SPELLING_RULE` offers dictionary replacements for names and slang
 (`Flaresolverr`, `leak`), and multi-choice grammar matches are skipped because
 the first suggestion can be wrong (`les chien` -> `le chien` before `les
-chiens`). `disabledCategories` drops whole rule categories before any match is applied;
-the deployment sets `["MISC"]` because that category is `FRENCH_WHITESPACE` alone,
-whose narrow NBSP made the engine drop trailing sentences; it is in the default
-list. Both legs correct through the same LanguageTool HTTP API; the reply
-correction uses `responseCorrectLanguage` (the deployment sets `en-US`). A
-correction failure is logged, skipped, and translation still runs
-on the original fragment; a translation failure discards the correction and keeps
-the original fragment.
+chiens`). `disabledCategories` drops whole match categories before any match is
+applied; NBSP rules (`FRENCH_WHITESPACE`) are already off by default inside the
+LanguageTool/Grammaria engines. Both legs correct through the LanguageTool MCP
+`lt_check_text` tool: the prompt leg uses `correctEngine` + `correctLanguage`
+(default `grammaria` + `auto`, which Grammaria resolves to `fr`), the reply leg
+uses `responseCorrectEngine` + `responseCorrectLanguage` (default `harper` +
+`auto`, the deployment sets `en-US`). A correction failure is logged, skipped,
+and translation still runs on the original fragment; a translation failure
+discards the correction and keeps the original fragment.
 
 Fail-open: any error, or an exhausted leg budget, leaves the text byte-identical;
 a fragment that fails keeps its own text while the others still translate. Slash
@@ -339,10 +344,12 @@ instead of failing.
 
 ```jsonc
 { "plugins": [{ "package": "/path/to/libretranslate-mcp/plugin", "options": {
-  "enabled": true, "correctEnabled": true,
+  "enabled": true, "correctEnabled": true, "correctEngine": "grammaria",
+  "languageToolMcpUrl": "http://192.168.1.69:3456/mcp",
   "disabledCategories": ["MISC"],
   "responseEnabled": true, "responseTarget": "fr",
-  "responseCorrectEnabled": true, "responseCorrectLanguage": "en-US"
+  "responseCorrectEnabled": true, "responseCorrectEngine": "harper",
+  "responseCorrectLanguage": "en-US"
 } }] }
 ```
 
@@ -350,8 +357,8 @@ instead of failing.
 
 | Surface | Prompt leg | Response leg |
 |---|---|---|
-| The user's messages | corrected (LanguageTool), then translated | - |
-| The assistant's replies | - | corrected (LanguageTool), then translated |
+| The user's messages | corrected (Grammaria via LanguageTool MCP), then translated | - |
+| The assistant's replies | - | corrected (Harper via LanguageTool MCP), then translated |
 | Tool-call deltas (the assistant's commands) | n/a | **never touched** |
 | Reasoning / thinking deltas | n/a | **never touched** |
 | Fenced code, inline code, table rows | **never sent** | **never sent** |

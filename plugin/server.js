@@ -14,10 +14,12 @@ const DEFAULTS = {
   fallbackSource: "",
   responseFallbackSource: "",
   correctEnabled: false,
-  languageToolUrl: "http://127.0.0.1:8010/v2",
+  languageToolMcpUrl: "http://127.0.0.1:3456/mcp",
+  correctEngine: "grammaria",
   correctLanguage: "auto",
   disabledCategories: ["MISC"],
   responseCorrectEnabled: false,
+  responseCorrectEngine: "harper",
   responseCorrectLanguage: "auto",
 };
 
@@ -69,9 +71,16 @@ function readConfig(options) {
       raw["responseFallbackSource"] ?? env["LIBRETRANSLATE_PLUGIN_RESPONSE_FALLBACK_SOURCE"] ?? DEFAULTS.responseFallbackSource,
     ),
     correctEnabled: readFlag(raw["correctEnabled"], env["LIBRETRANSLATE_PLUGIN_CORRECT_ENABLED"]),
-    languageToolUrl: String(
-      raw["languageToolUrl"] ?? env["LIBRETRANSLATE_PLUGIN_LT_URL"] ?? DEFAULTS.languageToolUrl,
-    ).replace(/\/+$/, ""),
+    languageToolMcpUrl: String(
+      raw["languageToolMcpUrl"] ??
+        env["LIBRETRANSLATE_PLUGIN_LT_MCP_URL"] ??
+        DEFAULTS.languageToolMcpUrl,
+    ),
+    correctEngine: String(
+      raw["correctEngine"] ??
+        env["LIBRETRANSLATE_PLUGIN_CORRECT_ENGINE"] ??
+        DEFAULTS.correctEngine,
+    ),
     correctLanguage: String(
       raw["correctLanguage"] ?? env["LIBRETRANSLATE_PLUGIN_LT_LANGUAGE"] ?? DEFAULTS.correctLanguage,
     ),
@@ -82,6 +91,11 @@ function readConfig(options) {
     responseCorrectEnabled: readFlag(
       raw["responseCorrectEnabled"],
       env["LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED"],
+    ),
+    responseCorrectEngine: String(
+      raw["responseCorrectEngine"] ??
+        env["LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENGINE"] ??
+        DEFAULTS.responseCorrectEngine,
     ),
     responseCorrectLanguage: String(
       raw["responseCorrectLanguage"] ??
@@ -103,24 +117,6 @@ async function postJson(url, payload, config, fetchImpl) {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(requestTimeout(config)),
-  });
-  const bodyText = await response.text();
-  if (!response.ok) {
-    throw new Error(`${url} failed: HTTP ${response.status} - ${bodyText.slice(0, 200)}`);
-  }
-  try {
-    return JSON.parse(bodyText);
-  } catch {
-    throw new Error(`${url} returned non-JSON: ${bodyText.slice(0, 200)}`);
-  }
-}
-
-async function postForm(url, params, config, fetchImpl) {
-  const response = await fetchImpl(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
-    body: new URLSearchParams(params).toString(),
     signal: AbortSignal.timeout(requestTimeout(config)),
   });
   const bodyText = await response.text();
@@ -191,25 +187,93 @@ export function applyCorrections(text, matches, disabledCategories = []) {
   return corrected + text.slice(cursor);
 }
 
-export async function correctWithLanguageTool(text, config, fetchImpl) {
-  const parsed = await postForm(
-    `${config.languageToolUrl}/check`,
-    { text, language: config.correctLanguage ?? "auto" },
-    config,
-    fetchImpl,
-  );
-  if (!Array.isArray(parsed?.matches)) {
-    throw new Error(`POST ${config.languageToolUrl}/check returned no matches array: ${JSON.stringify(parsed).slice(0, 200)}`);
+function toLanguageToolMatches(matches) {
+  return matches.map((match) => ({
+    offset: match?.offset,
+    length: match?.length,
+    replacements: Array.isArray(match?.suggestions)
+      ? match.suggestions.map((value) => ({ value }))
+      : [],
+    rule: {
+      id: match?.ruleId,
+      issueType:
+        match?.category === "STYLE"
+          ? "style"
+          : match?.category === "SPELLING"
+            ? "misspelling"
+            : "uncategorized",
+      category: { id: match?.category },
+    },
+  }));
+}
+
+export async function correctWithLanguageToolMcp(
+  text,
+  config,
+  fetchImpl,
+  engine = config.correctEngine,
+  language = config.correctLanguage,
+) {
+  const url = config.languageToolMcpUrl ?? DEFAULTS.languageToolMcpUrl;
+  const payload = {
+    jsonrpc: "2.0",
+    id: 1,
+    method: "tools/call",
+    params: {
+      name: "lt_check_text",
+      arguments: {
+        text,
+        language: language ?? "auto",
+        engine: engine ?? DEFAULTS.correctEngine,
+      },
+    },
+  };
+  const response = await fetchImpl(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json, text/event-stream" },
+    body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(requestTimeout(config)),
+  });
+  const bodyText = await response.text();
+  if (!response.ok) {
+    throw new Error(`${url} failed: HTTP ${response.status} - ${bodyText.slice(0, 200)}`);
   }
-  return applyCorrections(text, parsed.matches, config.disabledCategories);
+  let parsed;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    throw new Error(`${url} returned non-JSON: ${bodyText.slice(0, 200)}`);
+  }
+  if (parsed?.error) {
+    throw new Error(`LanguageTool MCP error: ${parsed.error.message ?? JSON.stringify(parsed.error)}`);
+  }
+  const result = parsed?.result;
+  if (result?.isError) {
+    throw new Error(
+      `LanguageTool MCP error: ${result.content?.[0]?.text ?? "tool error"}`,
+    );
+  }
+  const matches = result?.structuredContent?.matches;
+  if (!Array.isArray(matches)) {
+    throw new Error(
+      `LanguageTool MCP returned no structuredContent.matches: ${JSON.stringify(parsed).slice(0, 200)}`,
+    );
+  }
+  return applyCorrections(text, toLanguageToolMatches(matches), config.disabledCategories);
 }
 
 export async function correctText(text, config, fetchImpl) {
-  return correctWithLanguageTool(text, config, fetchImpl);
+  return correctWithLanguageToolMcp(text, config, fetchImpl, config.correctEngine, config.correctLanguage);
 }
 
 export async function correctResponseText(text, config, fetchImpl) {
-  return correctWithLanguageTool(text, config, fetchImpl);
+  return correctWithLanguageToolMcp(
+    text,
+    config,
+    fetchImpl,
+    config.responseCorrectEngine,
+    config.responseCorrectLanguage,
+  );
 }
 
 async function translateText(text, config, fetchImpl) {
@@ -277,7 +341,9 @@ const plugin = {
       console.error(
         `[libretranslate-prompt] prompt leg: ${config.url} -> ${config.target} ` +
           `(timeout ${config.timeoutMs} ms)` +
-          (config.correctEnabled ? `, correct with ${config.languageToolUrl} first` : ""),
+          (config.correctEnabled
+            ? `, correct with ${config.languageToolMcpUrl} (${config.correctEngine}) first`
+            : ""),
       );
       await ctx.session.hook("prompt", async (event) => {
         const started = Date.now();
@@ -312,7 +378,9 @@ const plugin = {
       console.error(
         `[libretranslate-prompt] response leg: ${config.url} -> ${config.responseTarget} ` +
           `(timeout ${config.timeoutMs} ms, code spans protected)` +
-          (config.responseCorrectEnabled ? `, correct with ${config.languageToolUrl} first` : ""),
+          (config.responseCorrectEnabled
+            ? `, correct with ${config.languageToolMcpUrl} (${config.responseCorrectEngine}) first`
+            : ""),
       );
       await ctx.session.hook("http.response", async (event) => {
         if (event.kind !== "primary") return;
@@ -353,7 +421,6 @@ const plugin = {
                     segment,
                     {
                       ...config,
-                      correctLanguage: config.responseCorrectLanguage,
                       deadline: correctDeadline,
                     },
                     fetchImpl,
