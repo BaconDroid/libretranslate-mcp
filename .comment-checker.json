@@ -1,0 +1,9 @@
+{
+  "remove": [
+    {
+      "glob": "**",
+      "reasons": ["unnecessary-comment"],
+      "reason": "User approved aggressive removal of low-severity comment flags in the two REST MCP repositories."
+    }
+  ]
+}

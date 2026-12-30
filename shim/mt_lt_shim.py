@@ -6,13 +6,13 @@ from langdetect import DetectorFactory, LangDetectException, detect_langs
 
 DetectorFactory.seed = 0
 
-ENGINE = os.environ.get("ENGINE", "opus").strip().lower()
-if ENGINE not in ("opus", "versor"):
-    raise SystemExit(f"Unknown ENGINE {ENGINE!r}: expected 'opus' or 'versor'")
+ENGINE = os.environ.get("ENGINE", "quickmt").strip().lower()
+if ENGINE not in ("opus", "versor", "quickmt"):
+    raise SystemExit(f"Unknown ENGINE {ENGINE!r}: expected 'opus', 'versor' or 'quickmt'")
 
-if ENGINE == "opus":
+if ENGINE in ("opus", "quickmt"):
     LANGS = {"en": "English", "fr": "French"}
-else:
+elif ENGINE == "versor":
     LANGS = {
         "en": "English",
         "fr": "French",
@@ -81,11 +81,6 @@ def _split_mid(text, limit):
 
 
 def _split_ws(text, limit):
-    """Bisect at the whitespace nearest the middle until every piece fits.
-    The cut sits right after a whitespace, so no word is ever cut in half,
-    and left+right equals the input, so reassembly stays byte-exact. A piece
-    with no whitespace at all returns whole: translate_long's cap check then
-    rejects it with 413 rather than inventing a mid-word cut."""
     if len(text) <= limit:
         return [text]
     mid = len(text) // 2
@@ -145,6 +140,22 @@ def load_engine():
         from versormt import Translator
 
         _engine = ("versor", Translator.from_pretrained("versorMT-EU10"))
+    elif ENGINE == "quickmt":
+        from pathlib import Path
+
+        import ctranslate2
+        import sentencepiece as spm
+
+        root = Path(os.environ.get("QUICKMT_DIR", "/models/quickmt"))
+        pairs = {}
+        for src, tgt, sub in (("en", "fr", "en_fr"), ("fr", "en", "fr_en")):
+            base = root / sub
+            pairs[(src, tgt)] = (
+                spm.SentencePieceProcessor(model_file=str(base / "src.spm.model")),
+                spm.SentencePieceProcessor(model_file=str(base / "tgt.spm.model")),
+                ctranslate2.Translator(str(base), device="cpu", intra_threads=4),
+            )
+        _engine = ("quickmt", pairs)
     else:
         from transformers import MarianMTModel, MarianTokenizer
 
@@ -176,7 +187,14 @@ def as_text(value):
 def translate_text(q, source, target):
     kind, payload = load_engine()
     if kind == "versor":
-        return payload.translate(q, src=source, tgt=target)
+        return payload.translate(q, src=source, tgt=target)  # type: ignore[union-attr]
+
+    if kind == "quickmt":
+        src_sp, tgt_sp, translator = payload[(source, target)]
+        tokens = src_sp.encode(q, out_type=str)
+        result = translator.translate_batch([tokens], beam_size=4, max_batch_size=32)
+        text = tgt_sp.decode(result[0].hypotheses[0]).strip()
+        return text
 
     import torch
 

@@ -27,13 +27,9 @@ export interface DetectedLanguage {
 
 /** Normalised view of LibreTranslate's `alternatives` field. */
 export interface AlternativesResult {
-  /** Whether the response actually carried an `alternatives` field. */
   present: boolean;
-  /** Candidate translations, in the order returned by LibreTranslate. */
   values: string[];
-  /** Per-candidate confidence, when the payload provided one. */
   confidences: (number | undefined)[];
-  /** Set when the field was present but not in a shape we could read. */
   unusable: boolean;
 }
 
@@ -41,14 +37,11 @@ export interface TranslateResult {
   translatedText: string;
   detectedLanguage: DetectedLanguage | undefined;
   alternatives: AlternativesResult;
-  /** The parsed body, for callers that want to inspect anything else. */
   raw: unknown;
 }
 
 export interface DetectResult {
-  /** One entry per input string, in input order. */
   detections: DetectedLanguage[];
-  /** Input strings for which no `language` string could be read. */
   unreadable: number;
   raw: unknown;
 }
@@ -61,7 +54,6 @@ export interface LanguageEntry {
 
 export interface LanguagesResult {
   languages: LanguageEntry[];
-  /** Entries that were present but missing a usable `code`/`name`. */
   skipped: number;
   raw: unknown;
 }

@@ -106,7 +106,7 @@ test("splitSegments protects fenced blocks, inline code and table rows", () => {
 test("translateSegments never sends a code span to the translator", async () => {
   const seen = [];
   const text = "Bonjour\n```sh\ndocker restart x\n```\nAu revoir";
-  const out = await translateSegments(text, 3, async (segment) => {
+  const out = await translateSegments(text, async (segment) => {
     seen.push(segment);
     return segment.toUpperCase();
   });
@@ -119,7 +119,7 @@ test("translateSegments never sends a code span to the translator", async () => 
 test("translateSegments returns code-only text unchanged", async () => {
   const text = "```js\nlet x = 1\n```";
   let called = false;
-  const out = await translateSegments(text, 3, async () => {
+  const out = await translateSegments(text, async () => {
     called = true;
     return "x";
   });
@@ -144,7 +144,7 @@ test("a shallow indentation is not treated as code", () => {
 test("translateSegments never sends an indented block to the translator", async () => {
   const seen = [];
   const text = "Ma config :\n\n    key: value\n    other: thing\n\nVoila.";
-  const out = await translateSegments(text, 3, async (segment) => {
+  const out = await translateSegments(text, async (segment) => {
     seen.push(segment);
     return segment.toUpperCase();
   });
@@ -197,7 +197,7 @@ test("finish_reason on a later content chunk survives the rewrite", () => {
 test("translateSegments keeps one failing fragment instead of cancelling the rest", async () => {
   const text = "First prose fragment here. `keep` Second prose fragment here.";
   let seen = 0;
-  const out = await translateSegments(text, 3, async () => {
+  const out = await translateSegments(text, async () => {
     seen += 1;
     if (seen === 1) throw new Error("HTTP 400 unable to detect");
     return "DEUXIEME";

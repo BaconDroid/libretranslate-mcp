@@ -206,6 +206,42 @@ test("a slow stream still gets translated: the budget starts after buffering", a
   assert.match(await event.response.text(), /Bonjour le monde/);
 });
 
+test("the response leg corrects English with LanguageTool when enabled", async () => {
+  const calls = [];
+  const ctx = makeCtx(
+    {
+      responseEnabled: true,
+      responseTarget: "fr",
+      responseSource: "en",
+      responseCorrectEnabled: true,
+      responseCorrectLanguage: "en-US",
+      languageToolUrl: "http://lt.test/v2",
+    },
+    {
+      fetchImpl: async (url, init) => {
+        calls.push(url);
+        if (url.endsWith("/check")) {
+          const body = init.body;
+          assert.match(body, /language=en-US/);
+          const match = { offset: 0, length: 5, replacements: [{ value: "Hello" }], rule: { id: "CASING", issueType: "uncategorized", category: { id: "CASING" } } };
+          return jsonResponse({ matches: [match] });
+        }
+        const body = JSON.parse(init.body);
+        return jsonResponse({ translatedText: `FR(${body.q})` });
+      },
+    },
+  );
+  await plugin.setup(ctx);
+  const body = sseBody(chunk({ content: "hello world." }));
+  const event = { kind: "primary", sessionID: "s1", response: sseResponse(body) };
+  await ctx.hooks["http.response"](event);
+
+  const out = await event.response.text();
+  assert.match(out, /FR\(Hello world\.\)/);
+  assert.equal(calls[0], "http://lt.test/v2/check");
+  assert.equal(calls[1], "http://127.0.0.1:8787/translate");
+});
+
 test("fail-open: a translator error leaves the reply untouched", async () => {
   const ctx = makeCtx(
     { responseEnabled: true, responseTarget: "fr" },

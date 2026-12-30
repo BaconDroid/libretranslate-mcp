@@ -4,3 +4,4 @@ langdetect==1.0.9
 sentencepiece==0.2.3
 sacremoses==0.2.0
 versormt==1.0.0
+ctranslate2==4.9.5

@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import plugin, { isTranslatable, readConfig, translateText } from "./server.js";
+import plugin, {
+  applyCorrections,
+  correctText,
+  isTranslatable,
+  readConfig,
+  translateText,
+} from "./server.js";
 
 function makeCtx(options, fetchImpl) {
   const hooks = {};
@@ -104,13 +110,21 @@ test("non-prose prompts are never sent to the translator", () => {
     return new Response(JSON.stringify({ translatedText: "x" }), { status: 200 });
   });
   return plugin.setup(ctx).then(async () => {
-    for (const text of ["/model sonnet", "short", "https://example.com/a/b", "12345", "   "]) {
+    for (const text of ["/model sonnet", "https://example.com/a/b", "12345", "   "]) {
       const event = { prompt: { text } };
       await ctx.hooks.prompt(event);
       assert.equal(event.prompt.text, text, `must stay untouched: ${text}`);
     }
     assert.deepEqual(calls, []);
   });
+});
+
+test("short prose is translated now that no minimum length applies", async () => {
+  const ctx = makeCtx({ enabled: true }, okFetch("Go for it."));
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Vas-y." } };
+  await ctx.hooks.prompt(event);
+  assert.equal(event.prompt.text, "Go for it.");
 });
 
 test("a misdetected fragment is retried with the leg's language", async () => {
@@ -180,8 +194,9 @@ test("a pasted code block is never sent to the translator", async () => {
 });
 
 test("isTranslatable accepts ordinary prose", () => {
-  assert.equal(isTranslatable("Bonjour, comment vas-tu aujourd'hui ?", 12), true);
-  assert.equal(isTranslatable("hello world this is prose", 12), true);
+  assert.equal(isTranslatable("Bonjour, comment vas-tu aujourd'hui ?"), true);
+  assert.equal(isTranslatable("hello world this is prose"), true);
+  assert.equal(isTranslatable("Vas-y."), true);
 });
 
 test("readConfig: options win over environment, environment over defaults", () => {
@@ -205,7 +220,7 @@ test("readConfig: an invalid timeout falls back instead of disabling the call", 
 
 test("translateText sends the contract the route expects", async () => {
   let seen;
-  const config = { url: "http://127.0.0.1:8787", target: "en", timeoutMs: 5000, minChars: 12 };
+  const config = { url: "http://127.0.0.1:8787", target: "en", timeoutMs: 5000 };
   const result = await translateText("Bonjour", config, async (url, init) => {
     seen = { url, body: JSON.parse(init.body) };
     return new Response(JSON.stringify({ translatedText: "Hello" }), { status: 200 });
@@ -213,4 +228,281 @@ test("translateText sends the contract the route expects", async () => {
   assert.equal(result, "Hello");
   assert.equal(seen.url, "http://127.0.0.1:8787/translate");
   assert.deepEqual(seen.body, { q: "Bonjour", source: "auto", target: "en", format: "text" });
+});
+
+test("correction runs before translation and feeds the corrected prose to the translator", async () => {
+  const text = "Bonjour, ca marche bien.";
+  const offset = text.indexOf("ca");
+  const calls = [];
+  const ctx = makeCtx(
+    { enabled: true, correctEnabled: true, languageToolUrl: "http://lt.test/v2" },
+    async (url, init) => {
+      calls.push({ url, init });
+      if (url === "http://lt.test/v2/check") {
+        const matches = [
+          {
+            offset,
+            length: 2,
+            replacements: [{ value: "ça" }, { value: "CA" }],
+            rule: { issueType: "misspelling" },
+          },
+        ];
+        return new Response(JSON.stringify({ matches }), { status: 200 });
+      }
+      const body = JSON.parse(init.body);
+      return new Response(JSON.stringify({ translatedText: `EN(${body.q.trim()})` }), { status: 200 });
+    },
+  );
+  await plugin.setup(ctx);
+
+  const event = { prompt: { text } };
+  await ctx.hooks.prompt(event);
+
+  assert.equal(calls.length, 2);
+  assert.equal(calls[0].url, "http://lt.test/v2/check");
+  assert.equal(calls[0].init.method, "POST");
+  assert.match(calls[0].init.headers["Content-Type"], /application\/x-www-form-urlencoded/);
+  assert.equal(
+    calls[0].init.body,
+    new URLSearchParams({ text, language: "auto" }).toString(),
+  );
+  assert.equal(JSON.parse(calls[1].init.body).q, "Bonjour, ça marche bien.");
+  assert.equal(event.prompt.text, "EN(Bonjour, ça marche bien.)");
+});
+
+test("a LanguageTool outage is logged, skipped, and translation still runs on the original prompt", async () => {
+  const errors = [];
+  const originalError = console.error;
+  console.error = (...args) => errors.push(args.join(" "));
+  try {
+    const ctx = makeCtx(
+      { enabled: true, correctEnabled: true, languageToolUrl: "http://lt.test/v2" },
+      async (url) => {
+        if (url === "http://lt.test/v2/check") {
+          return new Response('{"error":"down"}', { status: 503 });
+        }
+        return new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 });
+      },
+    );
+    await plugin.setup(ctx);
+
+    const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+    await ctx.hooks.prompt(event);
+
+    assert.equal(event.prompt.text, "Hello, how are you?");
+    assert.ok(errors.some((line) => line.includes("correction skipped") && line.includes("503")));
+  } finally {
+    console.error = originalError;
+  }
+});
+
+test("a hanging LanguageTool does not starve the translation stage", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { enabled: true, correctEnabled: true, timeoutMs: 200, languageToolUrl: "http://lt.test/v2" },
+    async (url, init) => {
+      seen.push(url);
+      if (url === "http://lt.test/v2/check") {
+        await new Promise((_, reject) => {
+          const timer = setTimeout(() => reject(new Error("timeout")), 1000);
+          init.signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              reject(new Error("aborted"));
+            },
+            { once: true },
+          );
+        });
+      }
+      return new Response(JSON.stringify({ translatedText: "Hello, how are you?" }), { status: 200 });
+    },
+  );
+  await plugin.setup(ctx);
+
+  const event = { prompt: { text: "Bonjour, comment vas-tu ?" } };
+  await ctx.hooks.prompt(event);
+
+  assert.ok(seen.some((url) => url.endsWith("/translate")), "translation is still attempted");
+  assert.equal(event.prompt.text, "Hello, how are you?");
+});
+
+test("a translation failure after correction leaves the original prompt untouched", async () => {
+  const text = "Bonjour, ca marche bien.";
+  const offset = text.indexOf("ca");
+  const ctx = makeCtx(
+    { enabled: true, correctEnabled: true, languageToolUrl: "http://lt.test/v2" },
+    async (url) => {
+      if (url === "http://lt.test/v2/check") {
+        const matches = [
+          {
+            offset,
+            length: 2,
+            replacements: [{ value: "ça" }],
+            rule: { issueType: "misspelling" },
+          },
+        ];
+        return new Response(JSON.stringify({ matches }), { status: 200 });
+      }
+      return new Response('{"error":"down"}', { status: 503 });
+    },
+  );
+  await plugin.setup(ctx);
+
+  const event = { prompt: { text } };
+  await ctx.hooks.prompt(event);
+
+  assert.equal(event.prompt.text, text);
+});
+
+test("LanguageTool never sees protected code segments", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { enabled: true, correctEnabled: true, languageToolUrl: "http://lt.test/v2" },
+    async (url, init) => {
+      if (url === "http://lt.test/v2/check") {
+        seen.push(new URLSearchParams(init.body).get("text"));
+        return new Response('{"matches":[]}', { status: 200 });
+      }
+      return new Response(JSON.stringify({ translatedText: "EN" }), { status: 200 });
+    },
+  );
+  await plugin.setup(ctx);
+
+  const original = "Voici ma config\n```yaml\nkey: value\n```\net voila.";
+  const event = { prompt: { text: original } };
+  await ctx.hooks.prompt(event);
+
+  assert.equal(seen.some((text) => text.includes("key: value")), false);
+});
+
+test("applyCorrections applies safe suggestions and ignores guesses", () => {
+  const text = "Je veut que tu corrige ca. Les chien sont la. Flaresolverr et leak.";
+  const span = (needle) => ({ offset: text.indexOf(needle), length: needle.length });
+  const matches = [
+    { ...span("veut"), replacements: [{ value: "veux" }], rule: { issueType: "uncategorized" } },
+    { ...span("corrige"), replacements: [{ value: "corriges" }], rule: { issueType: "uncategorized" } },
+    { ...span("ca"), replacements: [{ value: "ça" }, { value: "CA" }], rule: { issueType: "misspelling" } },
+    {
+      ...span("Les chien"),
+      replacements: [{ value: "le chien" }, { value: "les chiens" }],
+      rule: { issueType: "uncategorized" },
+    },
+    { ...span("Flaresolverr"), replacements: [{ value: "Flaresolver" }], rule: { issueType: "misspelling" } },
+    { ...span("leak"), replacements: [{ value: "Léa" }], rule: { issueType: "misspelling" } },
+    { offset: 0, length: 2, replacements: [{ value: "Je" }], rule: { issueType: "style" } },
+  ];
+
+  assert.equal(
+    applyCorrections(text, matches),
+    "Je veux que tu corriges ça. Les chien sont la. Flaresolverr et leak.",
+  );
+});
+
+test("applyCorrections skips every match in a disabled category", () => {
+  const text = "Les enfant joue ?";
+  const matches = [
+    {
+      offset: 4,
+      length: 6,
+      replacements: [{ value: "enfants" }],
+      rule: { id: "D_N", issueType: "uncategorized", category: { id: "AGREEMENT" } },
+    },
+    {
+      offset: 15,
+      length: 2,
+      replacements: [{ value: "\u202f?" }],
+      rule: { id: "FRENCH_WHITESPACE", issueType: "uncategorized", category: { id: "MISC" } },
+    },
+  ];
+
+  assert.equal(applyCorrections(text, matches), "Les enfants joue\u202f?");
+  assert.equal(applyCorrections(text, matches, ["MISC"]), "Les enfants joue ?");
+});
+
+test("correctText honours disabledCategories from config", async () => {
+  const matches = [
+    {
+      offset: 15,
+      length: 2,
+      replacements: [{ value: "\u202f?" }],
+      rule: { id: "FRENCH_WHITESPACE", issueType: "uncategorized", category: { id: "MISC" } },
+    },
+  ];
+  const result = await correctText(
+    "Les enfant joue ?",
+    {
+      languageToolUrl: "http://lt.test/v2",
+      correctLanguage: "fr",
+      timeoutMs: 1000,
+      disabledCategories: ["MISC"],
+    },
+    async () => new Response(JSON.stringify({ matches }), { status: 200 }),
+  );
+
+  assert.equal(result, "Les enfant joue ?");
+});
+
+test("readConfig reads disabledCategories from the option and the environment", () => {
+  assert.deepEqual(readConfig({ disabledCategories: ["MISC"] }).disabledCategories, ["MISC"]);
+  assert.deepEqual(readConfig({ disabledCategories: "MISC, TYPOGRAPHY" }).disabledCategories, ["MISC", "TYPOGRAPHY"]);
+  const previous = process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"];
+  process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"] = "MISC";
+  try {
+    assert.deepEqual(readConfig({}).disabledCategories, ["MISC"]);
+  } finally {
+    if (previous === undefined) delete process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"];
+    else process.env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"] = previous;
+  }
+});
+
+test("correctText fails loudly on a malformed LanguageTool body", async () => {
+  await assert.rejects(
+    () =>
+      correctText(
+        "Bonjour",
+        { languageToolUrl: "http://lt.test/v2", correctLanguage: "fr", timeoutMs: 1000 },
+        async () => new Response('{"nope":true}', { status: 200 }),
+      ),
+    /no matches array/,
+  );
+});
+
+test("correctText uses grammaria when configured and applies its matches", async () => {
+  const calls = [];
+  const fakeClient = {
+    async check(text, timeoutMs) {
+      calls.push({ text, timeoutMs });
+      return [
+        {
+          offset: 0,
+          length: 5,
+          replacements: [{ value: "Bonjour" }],
+          rule: { id: "STUB", issueType: "uncategorized", category: { id: "AGREEMENT" } },
+        },
+        {
+          offset: 5,
+          length: 1,
+          replacements: [{ value: "\u202f?" }],
+          rule: { id: "FRENCH_WHITESPACE", issueType: "uncategorized", category: { id: "MISC" } },
+        },
+      ];
+    },
+  };
+  const result = await correctText(
+    "Salut ?",
+    {
+      correctEngine: "grammaria",
+      correctLanguage: "fr",
+      timeoutMs: 1000,
+      disabledCategories: ["MISC"],
+    },
+    async () => {
+      throw new Error("fetch must not be called for grammaria");
+    },
+    fakeClient,
+  );
+
+  assert.equal(result, "Bonjour ?");
+  assert.deepEqual(calls, [{ text: "Salut ?", timeoutMs: 1000 }]);
 });

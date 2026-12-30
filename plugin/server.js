@@ -1,39 +1,37 @@
-/**
- * Both legs of the translation pipeline: `prompt` rewrites the user's text at
- * admission, `http.response` rewrites the assistant's text in the provider
- * stream. Both call this repo's HTTP face, not the engine - the engine listens
- * on the container's loopback and is unreachable here.
- *
- * Only human-visible text crosses either leg: tool-call deltas, reasoning
- * deltas, code spans and subagent sessions are excluded by construction.
- * Fail-open is the contract - any error leaves the original bytes untouched.
- */
 
 import { collectContent, rewriteSse, responseWith } from "./sse.js";
-import { translateSegments } from "./segments.js";
+import { refineSegments } from "./segments.js";
+import { createGrammariaClient } from "./grammaria.js";
 
 const DEFAULTS = {
   enabled: false,
   url: "http://127.0.0.1:8787",
   target: "en",
   timeoutMs: 5000,
-  minChars: 12,
   responseEnabled: false,
   responseTarget: "fr",
   source: "auto",
   responseSource: "auto",
   fallbackSource: "",
   responseFallbackSource: "",
+  correctEnabled: false,
+  correctEngine: "languagetool",
+  languageToolUrl: "http://127.0.0.1:8010/v2",
+  correctLanguage: "auto",
+  grammariaBinary: "/root/.local/share/opencode/grammaria/grammaria",
+  grammariaData: "/root/.local/share/opencode/grammaria/assets/fr",
+  disabledCategories: [],
+  responseCorrectEnabled: false,
+  responseCorrectLanguage: "auto",
 };
 
 const MAX_PARENT_LOOKUPS = 500;
 
-function isTranslatable(text, minChars) {
+function isTranslatable(text) {
   if (typeof text !== "string") return false;
   const trimmed = text.trim();
-  if (trimmed.length < minChars) return false;
+  if (trimmed.length === 0) return false;
   if (trimmed.startsWith("/")) return false;
-  // A bare URL is not prose, and the engine rewrites its characters.
   if (/^https?:\/\/\S+$/u.test(trimmed)) return false;
   if (!/\p{L}/u.test(trimmed)) return false;
   return true;
@@ -50,7 +48,12 @@ function readFlag(action, backoff) {
   return (backoff ?? "").trim() === "1";
 }
 
-/** Precedence: explicit options, then environment, then defaults. */
+function readList(value, fallback) {
+  if (Array.isArray(value)) return value.map((item) => String(item).trim()).filter(Boolean);
+  if (typeof value === "string") return value.split(",").map((item) => item.trim()).filter(Boolean);
+  return fallback;
+}
+
 function readConfig(options) {
   const raw = options ?? {};
   const env = process.env;
@@ -59,7 +62,6 @@ function readConfig(options) {
     url: String(raw["url"] ?? env["LIBRETRANSLATE_PLUGIN_URL"] ?? DEFAULTS.url).replace(/\/+$/, ""),
     target: String(raw["target"] ?? env["LIBRETRANSLATE_PLUGIN_TARGET"] ?? DEFAULTS.target),
     timeoutMs: readPositiveInt(raw["timeoutMs"] ?? env["LIBRETRANSLATE_PLUGIN_TIMEOUT_MS"], DEFAULTS.timeoutMs),
-    minChars: readPositiveInt(raw["minChars"] ?? env["LIBRETRANSLATE_PLUGIN_MIN_CHARS"], DEFAULTS.minChars),
     responseEnabled: readFlag(raw["responseEnabled"], env["LIBRETRANSLATE_PLUGIN_RESPONSE_ENABLED"]),
     responseTarget: String(
       raw["responseTarget"] ?? env["LIBRETRANSLATE_PLUGIN_RESPONSE_TARGET"] ?? DEFAULTS.responseTarget,
@@ -70,18 +72,51 @@ function readConfig(options) {
     responseFallbackSource: String(
       raw["responseFallbackSource"] ?? env["LIBRETRANSLATE_PLUGIN_RESPONSE_FALLBACK_SOURCE"] ?? DEFAULTS.responseFallbackSource,
     ),
+    correctEnabled: readFlag(raw["correctEnabled"], env["LIBRETRANSLATE_PLUGIN_CORRECT_ENABLED"]),
+    correctEngine: String(
+      raw["correctEngine"] ?? env["LIBRETRANSLATE_PLUGIN_CORRECT_ENGINE"] ?? DEFAULTS.correctEngine,
+    ),
+    languageToolUrl: String(
+      raw["languageToolUrl"] ?? env["LIBRETRANSLATE_PLUGIN_LT_URL"] ?? DEFAULTS.languageToolUrl,
+    ).replace(/\/+$/, ""),
+    correctLanguage: String(
+      raw["correctLanguage"] ?? env["LIBRETRANSLATE_PLUGIN_LT_LANGUAGE"] ?? DEFAULTS.correctLanguage,
+    ),
+    grammariaBinary: String(
+      raw["grammariaBinary"] ?? env["LIBRETRANSLATE_PLUGIN_GRAMMARIA_BINARY"] ?? DEFAULTS.grammariaBinary,
+    ),
+    grammariaData: String(
+      raw["grammariaData"] ?? env["LIBRETRANSLATE_PLUGIN_GRAMMARIA_DATA"] ?? DEFAULTS.grammariaData,
+    ),
+    disabledCategories: readList(
+      raw["disabledCategories"] ?? env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"],
+      DEFAULTS.disabledCategories,
+    ),
+    responseCorrectEnabled: readFlag(
+      raw["responseCorrectEnabled"],
+      env["LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED"],
+    ),
+    responseCorrectLanguage: String(
+      raw["responseCorrectLanguage"] ??
+        env["LIBRETRANSLATE_PLUGIN_RESPONSE_LT_LANGUAGE"] ??
+        DEFAULTS.responseCorrectLanguage,
+    ),
   };
 }
 
+function requestTimeout(config) {
+  if (config.deadline === undefined) return config.timeoutMs;
+  const remaining = config.deadline - Date.now();
+  if (remaining <= 0) throw new Error("leg deadline exceeded; the remaining fragments stay as they are");
+  return Math.min(config.timeoutMs, remaining);
+}
+
 async function postJson(url, payload, config, fetchImpl) {
-  if (config.deadline !== undefined && Date.now() > config.deadline) {
-    throw new Error("leg deadline exceeded; the remaining fragments stay as they are");
-  }
   const response = await fetchImpl(url, {
     method: "POST",
     headers: { "Content-Type": "application/json", Accept: "application/json" },
     body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(config.timeoutMs),
+    signal: AbortSignal.timeout(requestTimeout(config)),
   });
   const bodyText = await response.text();
   if (!response.ok) {
@@ -94,7 +129,103 @@ async function postJson(url, payload, config, fetchImpl) {
   }
 }
 
-/** Throws on any failure; the caller decides what a failure means. */
+async function postForm(url, params, config, fetchImpl) {
+  const response = await fetchImpl(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
+    body: new URLSearchParams(params).toString(),
+    signal: AbortSignal.timeout(requestTimeout(config)),
+  });
+  const bodyText = await response.text();
+  if (!response.ok) {
+    throw new Error(`${url} failed: HTTP ${response.status} - ${bodyText.slice(0, 200)}`);
+  }
+  try {
+    return JSON.parse(bodyText);
+  } catch {
+    throw new Error(`${url} returned non-JSON: ${bodyText.slice(0, 200)}`);
+  }
+}
+
+const COMBINING_MARKS = /\p{M}+/gu;
+
+function foldDiacritics(text) {
+  return text.normalize("NFD").replace(COMBINING_MARKS, "");
+}
+
+function matchCategory(match) {
+  const category = match?.rule?.category;
+  const id = typeof category === "string" ? category : category?.id;
+  return String(id ?? "").toUpperCase();
+}
+
+function pickReplacement(text, match, disabledCategories) {
+  if (disabledCategories?.has(matchCategory(match))) return null;
+  const replacements = Array.isArray(match?.replacements)
+    ? match.replacements
+        .map((item) => item?.value)
+        .filter((value) => typeof value === "string" && value.length > 0)
+    : [];
+  const offset = match?.offset;
+  const length = match?.length;
+  if (replacements.length === 0) return null;
+  if (!Number.isInteger(offset) || !Number.isInteger(length) || offset < 0 || length <= 0) return null;
+  if (offset + length > text.length) return null;
+  const original = text.slice(offset, offset + length);
+  const first = replacements[0];
+  if (first === original) return null;
+  const issueType = String(match?.rule?.issueType ?? "").toLowerCase();
+  if (issueType === "misspelling") {
+    return foldDiacritics(original) === foldDiacritics(first) ? first : null;
+  }
+  if (issueType === "style") return null;
+  return replacements.length === 1 ? first : null;
+}
+
+export function applyCorrections(text, matches, disabledCategories = []) {
+  if (!Array.isArray(matches) || matches.length === 0) return text;
+  const disabled = new Set((disabledCategories ?? []).map((category) => String(category).toUpperCase()));
+  const ordered = [...matches].sort((a, b) => (a?.offset ?? 0) - (b?.offset ?? 0));
+  const chosen = [];
+  let lastEnd = 0;
+  for (const match of ordered) {
+    const replacement = pickReplacement(text, match, disabled);
+    if (replacement === null || match.offset < lastEnd) continue;
+    chosen.push({ offset: match.offset, length: match.length, replacement });
+    lastEnd = match.offset + match.length;
+  }
+  if (chosen.length === 0) return text;
+  let cursor = 0;
+  let corrected = "";
+  for (const change of chosen) {
+    corrected += text.slice(cursor, change.offset) + change.replacement;
+    cursor = change.offset + change.length;
+  }
+  return corrected + text.slice(cursor);
+}
+
+export async function correctWithLanguageTool(text, config, fetchImpl) {
+  const parsed = await postForm(
+    `${config.languageToolUrl}/check`,
+    { text, language: config.correctLanguage ?? "auto" },
+    config,
+    fetchImpl,
+  );
+  if (!Array.isArray(parsed?.matches)) {
+    throw new Error(`POST ${config.languageToolUrl}/check returned no matches array: ${JSON.stringify(parsed).slice(0, 200)}`);
+  }
+  return applyCorrections(text, parsed.matches, config.disabledCategories);
+}
+
+export async function correctText(text, config, fetchImpl, grammariaClient) {
+  if (String(config.correctEngine ?? "languagetool").toLowerCase() === "grammaria") {
+    if (!grammariaClient) throw new Error("grammaria correction requested but no client is configured");
+    const matches = await grammariaClient.check(text, requestTimeout(config));
+    return applyCorrections(text, matches, config.disabledCategories);
+  }
+  return correctWithLanguageTool(text, config, fetchImpl);
+}
+
 async function translateText(text, config, fetchImpl) {
   const parsed = await postJson(
     `${config.url}/translate`,
@@ -109,11 +240,6 @@ async function translateText(text, config, fetchImpl) {
   return translated;
 }
 
-/**
- * langdetect misclassifies short fragments (a 17-character French line came
- * back as Italian, which the shim refuses). One retry with the language the leg
- * expects turns that into a translation instead of an untranslated fragment.
- */
 async function translateWithFallback(text, config, fetchImpl, fallbackSource) {
   try {
     return await translateText(text, config, fetchImpl);
@@ -129,11 +255,6 @@ async function detectLanguage(text, config, fetchImpl) {
   return typeof first?.language === "string" ? first.language : null;
 }
 
-/**
- * A subagent session carries a parent: its prompts and replies are internal,
- * not messages between the user and the assistant. A failed lookup counts as
- * an orchestrator so a session is never silently skipped.
- */
 async function isChildSession(ctx, cache, sessionID) {
   let known = cache.get(sessionID);
   if (!known) {
@@ -160,6 +281,17 @@ const plugin = {
     const config = readConfig(ctx.options);
     const fetchImpl = typeof ctx.fetch === "function" ? ctx.fetch : fetch;
     const parents = new Map();
+    const grammaria =
+      config.enabled &&
+      config.correctEnabled &&
+      String(config.correctEngine).toLowerCase() === "grammaria"
+        ? createGrammariaClient({
+            binary: config.grammariaBinary,
+            dataDir: config.grammariaData,
+            timeoutMs: config.timeoutMs,
+          })
+        : null;
+    if (grammaria) process.once("exit", () => grammaria.close());
 
     if (!config.enabled && !config.responseEnabled) {
       console.error("[libretranslate-prompt] disabled (set options.enabled / options.responseEnabled)");
@@ -169,17 +301,29 @@ const plugin = {
     if (config.enabled) {
       console.error(
         `[libretranslate-prompt] prompt leg: ${config.url} -> ${config.target} ` +
-          `(timeout ${config.timeoutMs} ms, min ${config.minChars} chars)`,
+          `(timeout ${config.timeoutMs} ms)` +
+          (config.correctEnabled ? `, correct with ${config.correctEngine} first` : ""),
       );
       await ctx.session.hook("prompt", async (event) => {
-        const deadline = Date.now() + config.timeoutMs;
+        const started = Date.now();
+        const deadline = started + config.timeoutMs;
+        const correctDeadline = started + Math.floor(config.timeoutMs / 2);
         const original = event.prompt?.text;
-        if (!isTranslatable(original, config.minChars)) return;
+        if (!isTranslatable(original)) return;
         if (await isChildSession(ctx, parents, event.sessionID)) return;
         try {
-          const translated = await translateSegments(original, config.minChars, (segment) =>
-            translateWithFallback(segment, { ...config, deadline }, fetchImpl, config.fallbackSource),
-          );
+          const translated = await refineSegments(original, {
+            correct: config.correctEnabled
+              ? (segment) =>
+                  correctText(segment, { ...config, deadline: correctDeadline }, fetchImpl, grammaria)
+              : undefined,
+            translate: (segment) =>
+              translateWithFallback(segment, { ...config, deadline }, fetchImpl, config.fallbackSource),
+            onError: (stage, error) => {
+              const message = error instanceof Error ? error.message : String(error);
+              console.error(`[libretranslate-prompt] ${stage} skipped, left untouched: ${message}`);
+            },
+          });
           if (translated.trim().length === 0 || translated === original) return;
           event.prompt.text = translated;
         } catch (error) {
@@ -192,7 +336,8 @@ const plugin = {
     if (config.responseEnabled) {
       console.error(
         `[libretranslate-prompt] response leg: ${config.url} -> ${config.responseTarget} ` +
-          `(timeout ${config.timeoutMs} ms, code spans protected)`,
+          `(timeout ${config.timeoutMs} ms, code spans protected)` +
+          (config.responseCorrectEnabled ? `, correct with languagetool first` : ""),
       );
       await ctx.session.hook("http.response", async (event) => {
         if (event.kind !== "primary") return;
@@ -208,33 +353,49 @@ const plugin = {
           return;
         }
 
-        // The budget covers the translation work, not the model's generation:
-        // reading the stream above already took as long as the model took, so a
-        // deadline taken at hook entry is always expired by now.
-        const deadline = Date.now() + config.timeoutMs;
+        const started = Date.now();
+        const deadline = started + config.timeoutMs;
+        const correctDeadline = started + Math.floor(config.timeoutMs / 2);
 
         try {
           const { text } = collectContent(bodyText);
-          if (!isTranslatable(text, config.minChars)) {
+          if (!isTranslatable(text)) {
             event.response = responseWith(original, bodyText);
             return;
           }
           const forced = config.responseSource !== "auto" && config.responseSource.length > 0;
           if (!forced) {
-              const detected = await detectLanguage(text, { ...config, deadline }, fetchImpl);
+            const detected = await detectLanguage(text, { ...config, deadline }, fetchImpl);
             if (detected === null || detected === config.responseTarget) {
               event.response = responseWith(original, bodyText);
               return;
             }
           }
-          const translated = await translateSegments(text, config.minChars, (segment) =>
-            translateWithFallback(
-              segment,
-              { ...config, source: config.responseSource, target: config.responseTarget, deadline },
-              fetchImpl,
-              config.responseFallbackSource,
-            ),
-          );
+          const translated = await refineSegments(text, {
+            correct: config.responseCorrectEnabled
+              ? (segment) =>
+                  correctWithLanguageTool(
+                    segment,
+                    {
+                      ...config,
+                      correctLanguage: config.responseCorrectLanguage,
+                      deadline: correctDeadline,
+                    },
+                    fetchImpl,
+                  )
+              : undefined,
+            translate: (segment) =>
+              translateWithFallback(
+                segment,
+                { ...config, source: config.responseSource, target: config.responseTarget, deadline },
+                fetchImpl,
+                config.responseFallbackSource,
+              ),
+            onError: (stage, error) => {
+              const message = error instanceof Error ? error.message : String(error);
+              console.error(`[libretranslate-prompt] response ${stage} skipped, left untouched: ${message}`);
+            },
+          });
           event.response =
             translated === text
               ? responseWith(original, bodyText)

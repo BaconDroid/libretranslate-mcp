@@ -7,7 +7,7 @@ RUN pip install --no-cache-dir --index-url https://download.pytorch.org/whl/cpu 
 
 COPY shim/mt_lt_shim.py /app/mt_lt_shim.py
 
-ENV ENGINE=opus \
+ENV ENGINE=quickmt \
     HF_HOME=/models \
     BIND=0.0.0.0
 

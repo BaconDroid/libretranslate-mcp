@@ -24,16 +24,13 @@ import type {
   TranslateResult,
 } from "../types.js";
 
-/** Longest error excerpt we ever embed in an exception message. */
 const SHAPE_PREVIEW_LIMIT = 300;
 
-/** Truncate a string so it stays readable inside an error message. */
 function truncate(text: string, limit: number = SHAPE_PREVIEW_LIMIT): string {
   if (text.length <= limit) return text;
   return `${text.slice(0, limit)}... (truncated, ${text.length} chars total)`;
 }
 
-/** JSON-stringify any value, truncated, for use in diagnostics. */
 function describeShape(value: unknown): string {
   if (value === undefined) return "undefined";
   if (typeof value === "string") return truncate(value);
@@ -80,10 +77,6 @@ export class LibreTranslateClient {
       readPositiveInt(process.env["LIBRETRANSLATE_TIMEOUT_MS"], DEFAULT_TIMEOUT_MS);
   }
 
-  /**
-   * Translate text. Rejects parameter combinations LibreTranslate does not
-   * support before any network call is made.
-   */
   async translate(request: TranslateRequest): Promise<TranslateResult> {
     if (request.format === "html" && request.alternatives > 0) {
       throw new Error(
@@ -121,7 +114,6 @@ export class LibreTranslateClient {
     };
   }
 
-  /** Detect the language of one or more strings. */
   async detect(q: string | string[]): Promise<DetectResult> {
     const body = await this.request("/detect", { method: "POST", payload: { q } });
 
@@ -155,7 +147,6 @@ export class LibreTranslateClient {
     return { detections, unreadable, raw: body };
   }
 
-  /** List the languages this LibreTranslate instance can work with. */
   async languages(): Promise<LanguagesResult> {
     const body = await this.request("/languages", { method: "GET" });
 
@@ -199,11 +190,6 @@ export class LibreTranslateClient {
     return { languages, skipped, raw: body };
   }
 
-  /**
-   * Shared request path: one fetch, one JSON parse, one error-formatting rule.
-   * Every non-2xx response becomes an Error carrying the upstream `error`
-   * string when there is one, plus the status and the endpoint.
-   */
   private async request(
     path: string,
     init: { method: "GET" | "POST"; payload?: Record<string, unknown> },
@@ -265,7 +251,6 @@ export class LibreTranslateClient {
   }
 }
 
-/** `translatedText` may be a bare string or an object field; anything else is a mismatch. */
 function extractTranslatedText(body: unknown): string | undefined {
   if (typeof body === "string") return body;
   if (!isRecord(body)) return undefined;
@@ -283,12 +268,6 @@ function extractDetectedLanguage(body: unknown): DetectedLanguage | undefined {
   return { language, confidence: typeof confidence === "number" ? confidence : undefined };
 }
 
-/**
- * LibreTranslate may return alternatives as plain strings or as objects with a
- * `text` (and optional `confidence`) field, depending on version. Both are
- * normalised; anything else is reported as present-but-unusable rather than
- * silently dropped.
- */
 function extractAlternatives(body: unknown): AlternativesResult {
   const empty: AlternativesResult = { present: false, values: [], confidences: [], unusable: false };
   if (!isRecord(body)) return empty;

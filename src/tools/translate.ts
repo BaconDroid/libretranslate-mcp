@@ -4,7 +4,6 @@ import { z } from "zod";
 
 import { LibreTranslateClient } from "../services/libretranslate.js";
 
-/** Upper bound accepted for the `alternatives` input. */
 const MAX_ALTERNATIVES = 10;
 
 function textResult(payload: unknown): CallToolResult {

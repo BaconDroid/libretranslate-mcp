@@ -2,18 +2,31 @@
 
 [![build](https://github.com/BaconDroid/libretranslate-mcp/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/BaconDroid/libretranslate-mcp/actions/workflows/build.yml)
 
-An MCP server that exposes a **self-hosted LibreTranslate** instance as three
-tools: `translate`, `detect`, `languages`.
+A self-hosted **MCP server for translation**: one container (or one Node
+process) that exposes a LibreTranslate-compatible HTTP API as three MCP tools -
+`translate`, `detect`, `languages` - and ships an optional local engine shim so
+no external translation service is needed. Default setup is **English <-> French**.
 
-It is a thin, honest wrapper over LibreTranslate's REST API. It does no
-translation itself, has no glossary, no document translation, and no
-translation memory.
+Who this is for:
+
+- **MCP users / agent builders** who want an offline translation tool for
+  prompts and replies, without sending text to a cloud API.
+- **Unraid / Docker self-hosters** who want the combined image
+  `ghcr.io/bacondroid/libretranslate-mcp:latest` behind a private network.
+- **OpenCode users** who want the optional prompt plugin (Grammaria correction
+  + translation on the prompt leg, LanguageTool correction + translation on
+  the reply leg; both fail-open and both optional).
+
+What it is not: a general-purpose translation framework, a glossary / TM / doc
+translator, or a wrapper around a cloud provider. It is a thin, honest wrapper
+over a LibreTranslate-compatible REST API.
 
 **Deployment:** the combined image `ghcr.io/bacondroid/libretranslate-mcp:latest`
 runs this server together with an engine shim, so one container serves the whole
-translation stage. See [`shim/`](shim/) below and
-`unraid-stack/docs/PROMPT-PIPELINE-PLAN.md`. Open items from the two-container
-attempt live in `unraid-stack/docs/LIBRETRANSLATE-MCP-NEXT.md` (private repo).
+translation stage. The shim defaults to the **quickmt** en<->fr int8 CTranslate2
+models (faster; see [Engine shim](#engine-shim-combined-image)); `ENGINE=opus`
+selects the Helsinki-NLP Opus-MT models, `ENGINE=versor` the multilingual
+versorMT-EU10 models. See [`shim/`](shim/) below.
 
 ---
 
@@ -109,12 +122,11 @@ it the claim is falsifiable rather than stale by assertion.
   real signature mismatch would surface as a typecheck failure, not a silent
   breakage.
 
-**Not verified — published image**
+**Published image**
 
-- `unraid-stack/my-libretranslate-mcp.xml` still references the placeholder
-  `REPLACE_ME/libretranslate-mcp:latest`. It must be replaced with a real
-  published image before that template will start; see
-  `unraid-stack/docs/translation-mcp.md`.
+- `ghcr.io/bacondroid/libretranslate-mcp:latest` is built by the `publish`
+  workflow on pushes to `main` (see `.github/workflows/build.yml`). Pull it
+  anonymously; no credentials are needed.
 
 To reproduce the CI checks locally on a machine with Node 20+:
 
@@ -182,8 +194,8 @@ version, transport mode, whether auth is on, the upstream URL, and the body cap.
 
 Clients of `POST /mcp` must send `Accept: application/json, text/event-stream`,
 which is what the MCP Streamable HTTP transport specifies. That is why
-`curl` alone is a poor smoke test; use the MCP inspector (see
-`../unraid-stack/docs/translation-mcp.md`).
+`curl` alone is a poor smoke test; use the MCP inspector or the
+`initialize` / `tools/list` / `tools/call` sequence shown in `scripts/smoke.mjs`.
 
 ## Tools
 
@@ -226,15 +238,17 @@ combined deployment needs no separate LibreTranslate container:
 | | |
 |---|---|
 | code | `shim/mt_lt_shim.py` - Flask serving `GET /languages`, `POST /detect`, `POST /translate` |
-| engines | `ENGINE=opus` (default): two Helsinki-NLP Opus-MT models, en<->fr. `ENGINE=versor`: versorMT-EU10, 10 languages, 90 direct directions |
+| engines | `ENGINE=quickmt` (default): int8 CTranslate2 quickmt en<->fr models, read from `QUICKMT_DIR` (default `/models/quickmt`). `ENGINE=opus`: two Helsinki-NLP Opus-MT models, en<->fr. `ENGINE=versor`: versorMT-EU10, 10 languages, 90 direct directions |
 | weights | downloaded at **runtime** into `HF_HOME`, never bundled (keeps the licences clean) |
 | contract | single-string `q`, `format=text`, no `alternatives` - anything else is 400, never a silently wrong answer |
 | long input | batched by separator priority: every paragraph is its own chunk (the engine does not reproduce interior newlines - measured on Opus-MT: `A\nB` comes back joined), oversized paragraphs descend to lines - each line its own chunk, so line breaks survive - then sentences and mid-sentence punctuation (`, ; : – —`) are packed to ~1500 chars within a line; when punctuation runs out, bisected at the whitespace nearest the middle until every piece fits (never mid-word); a segment with no split point under the cap returns 413 before the engine runs; chunks are rejoined byte-exactly with their boundary whitespace |
 | tests | `shim/tests/` - `python -m pytest shim/tests -q`, needs only flask + langdetect (engine loading is lazy, no model download) |
 
 The engine listens on loopback `5000` inside the container; only the MCP port
-`8787` is published. Benchmarks and the engine-selection rationale live in
-`unraid-stack/docs/PROMPT-PIPELINE-PLAN.md`, Section 1.
+`8787` is published. Engine selection is `ENGINE=quickmt|opus|versor`; the
+default is `quickmt`. Models are never bundled in the image - they are
+downloaded/mounted into the models volume, so their licences stay with the user
+(see [`NOTICE.md`](NOTICE.md)).
 
 ## Which languages are available
 
@@ -267,8 +281,9 @@ in the tool error. Call `languages` to see reality.
 ## Prompt plugin (optional)
 
 `plugin/server.js` is an OpenCode plugin with **two independently switchable
-legs**: `enabled` rewrites the user's text at admission, `responseEnabled`
-rewrites the assistant's reply in the provider stream. Both are off by default.
+legs**: `enabled` optionally corrects and then translates the user's text at
+admission (`correctEnabled` adds the LanguageTool pass), `responseEnabled`
+rewrites the assistant's reply in the provider stream. All are off by default.
 
 Every option also reads an environment variable, so a deployment that cannot
 edit the plugin block can still configure it.
@@ -278,8 +293,16 @@ edit the plugin block can still configure it.
 | `enabled` | `LIBRETRANSLATE_PLUGIN_ENABLED` | `false` | prompt leg |
 | `url` | `LIBRETRANSLATE_PLUGIN_URL` | `http://127.0.0.1:8787` | this server's plain-JSON face |
 | `target` | `LIBRETRANSLATE_PLUGIN_TARGET` | `en` | |
-| `timeoutMs` | `LIBRETRANSLATE_PLUGIN_TIMEOUT_MS` | `5000` | budget for a whole leg, not per request |
-| `minChars` | `LIBRETRANSLATE_PLUGIN_MIN_CHARS` | `12` | shorter fragments are never sent |
+| `timeoutMs` | `LIBRETRANSLATE_PLUGIN_TIMEOUT_MS` | `5000` | budget for a whole leg, not per request; correction gets at most half |
+| `correctEnabled` | `LIBRETRANSLATE_PLUGIN_CORRECT_ENABLED` | `false` | correction pass before translation, prompt leg only |
+| `correctEngine` | `LIBRETRANSLATE_PLUGIN_CORRECT_ENGINE` | `languagetool` | `languagetool` or `grammaria` (local French checker) |
+| `languageToolUrl` | `LIBRETRANSLATE_PLUGIN_LT_URL` | `http://127.0.0.1:8010/v2` | LanguageTool API base; `/check` is appended |
+| `correctLanguage` | `LIBRETRANSLATE_PLUGIN_LT_LANGUAGE` | `auto` | LanguageTool `language` parameter |
+| `grammariaBinary` | `LIBRETRANSLATE_PLUGIN_GRAMMARIA_BINARY` | `/root/.local/share/opencode/grammaria/grammaria` | Grammaria binary used when `correctEngine: grammaria` |
+| `grammariaData` | `LIBRETRANSLATE_PLUGIN_GRAMMARIA_DATA` | `/root/.local/share/opencode/grammaria/assets/fr` | Grammaria `GRAMMARIA_DATA` directory |
+| `disabledCategories` | `LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES` | `[]` | category ids to skip before applying corrections (array or comma-separated string); `MISC` drops the NBSP rule in both engines |
+| `responseCorrectEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED` | `false` | LanguageTool pass on the reply before response translation |
+| `responseCorrectLanguage` | `LIBRETRANSLATE_PLUGIN_RESPONSE_LT_LANGUAGE` | `auto` | LanguageTool `language` parameter for the response correction |
 | `responseEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_ENABLED` | `false` | assistant leg, independent of `enabled` |
 | `responseTarget` | `LIBRETRANSLATE_PLUGIN_RESPONSE_TARGET` | `fr` | language the reply is translated into |
 | `source` | `LIBRETRANSLATE_PLUGIN_SOURCE` | `auto` | prompt-leg source; anything but `auto` skips detection |
@@ -293,6 +316,19 @@ the response leg: French text sent with `source: "en"` came back **reworded**
 it byte-identical in 6 ms. Leave both at `auto` unless the traffic really is
 single-language.
 
+The correction pass runs on the same prose segments as translation and applies
+only unambiguous suggestions: a non-style rule with one replacement, or a
+case-preserving diacritic fix (`ca` -> `ça`). Unknown-word guesses are skipped
+because `FR_SPELLING_RULE` offers dictionary replacements for names and slang
+(`Flaresolverr`, `leak`), and multi-choice grammar matches are skipped because
+the first suggestion can be wrong (`les chien` -> `le chien` before `les
+chiens`). `disabledCategories` drops whole LanguageTool categories before any
+match is applied; the deployment sets `["MISC"]` because that category is
+`FRENCH_WHITESPACE` alone, whose narrow NBSP made the engine drop trailing
+sentences. A correction failure is logged, skipped, and translation still runs on
+the original fragment; a translation failure discards the correction and keeps
+the original fragment.
+
 Fail-open: any error, or an exhausted leg budget, leaves the text byte-identical;
 a fragment that fails keeps its own text while the others still translate. Slash
 commands, bare URLs and letter-free text are skipped. A retry only happens when
@@ -300,14 +336,19 @@ commands, bare URLs and letter-free text are skipped. A retry only happens when
 instead of failing.
 
 ```jsonc
-{ "plugins": [{ "package": "/path/to/libretranslate-mcp/plugin", "options": { "enabled": true } }] }
+{ "plugins": [{ "package": "/path/to/libretranslate-mcp/plugin", "options": {
+  "enabled": true, "correctEnabled": true, "correctEngine": "grammaria",
+  "disabledCategories": ["MISC"],
+  "responseEnabled": true, "responseTarget": "fr",
+  "responseCorrectEnabled": true, "responseCorrectLanguage": "en-US"
+} }] }
 ```
 
 ### What each leg is allowed to touch
 
 | Surface | Prompt leg | Response leg |
 |---|---|---|
-| The user's messages | translated | — |
+| The user's messages | corrected, then translated | - |
 | The assistant's replies | — | translated |
 | Tool-call deltas (the assistant's commands) | n/a | **never touched** |
 | Reasoning / thinking deltas | n/a | **never touched** |
@@ -352,13 +393,13 @@ French line came back as Italian, which the shim refuses - and the retry turns
 that into a translation instead of an untranslated fragment.
 
 Known limits: markdown indented code is recognised only when a blank line
-precedes the block (the markdown rule); prose fragments shorter than `minChars`
-are never sent, so a very short trailing clause stays in its original language;
-the SSE rewrite assumes the OpenAI shape and passes anything else through.
+precedes the block (the markdown rule); the SSE rewrite assumes the OpenAI shape
+and passes anything else through.
 
-The plugin is verified by `npm run test:plugin` (44 cases: SSE rewriting with tool
+The plugin is verified by `npm run test:plugin` (63 cases: SSE rewriting with tool
 calls intact, code/table/indented-block protection, subagent exclusion, detect
-short-circuit, forced source, per-fragment fail-open and the retry path).
+short-circuit, forced source, per-fragment fail-open, the retry path and the
+LanguageTool correction pass).
 
 ## Project layout
 
@@ -376,7 +417,7 @@ src/
     detect.ts                  registerDetectTools
     languages.ts               registerLanguagesTools
 shim/
-  mt_lt_shim.py                LibreTranslate-API engine shim (Opus-MT / versorMT)
+  mt_lt_shim.py                LibreTranslate-API engine shim (quickmt / Opus-MT / versorMT)
   entrypoint-combined.sh       runs the engine and this server in one container
   requirements.txt             pinned engine dependencies
   tests/test_shim.py           contract tests (no model download)
@@ -385,7 +426,7 @@ plugin/
   server.js                    OpenCode plugin, both legs (fail-open)
   sse.js                       provider-SSE rewrite: text only, tool calls intact
   segments.js                  code spans protected from the engine
-  *.test.mjs                   node --test suites (44 cases)
+  *.test.mjs                   node --test suites (63 cases)
 tsconfig.json
 Dockerfile                     combined image: MCP + engine shim
 entrypoint-mcp.sh              standalone-MCP container entrypoint (split topology)
@@ -395,4 +436,6 @@ entrypoint-mcp.sh              standalone-MCP container entrypoint (split topolo
 
 ## License
 
-MIT
+MIT. Optional translation engines are third-party models downloaded at runtime;
+their attribution and licences (quickmt CC-BY-4.0, Opus-MT Apache-2.0,
+versorMT) are listed in [`NOTICE.md`](NOTICE.md).

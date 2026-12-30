@@ -1,8 +1,3 @@
-/**
- * Only the assistant's text content is rewritten: tool-call deltas, reasoning
- * deltas, role deltas and unknown fields are copied through byte-for-byte, so
- * the model's commands to its tools are never altered.
- */
 
 const DATA_PREFIX = "data:";
 
@@ -24,13 +19,6 @@ function deltaOf(chunk) {
   return delta && typeof delta === "object" ? delta : null;
 }
 
-/**
- * Two stream shapes carry the assistant's prose: OpenAI-compatible
- * (`choices[0].delta.content`) and Anthropic Messages (`content_block_delta`
- * with `delta.type === "text_delta"`). A provider using the second is invisible
- * to the first, which is how the response leg silently did nothing on
- * aireiter-anthropic.
- */
 function textDeltaOf(chunk) {
   const openai = deltaOf(chunk);
   if (openai && typeof openai["content"] === "string") {
@@ -86,8 +74,6 @@ export function rewriteSse(sseText, translated) {
       continue;
     }
     if (inserted) {
-      // Keep the chunk and its sibling fields (finish_reason, usage, logprobs,
-      // stop_reason); only the text is emptied, so exactly one text chunk survives.
       out.push(`${DATA_PREFIX} ${JSON.stringify(withText(chunk, ""))}\n`);
       continue;
     }

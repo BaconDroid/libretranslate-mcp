@@ -37,7 +37,7 @@ COPY shim/mt_lt_shim.py /app/mt_lt_shim.py
 COPY shim/entrypoint-combined.sh /app/entrypoint-combined.sh
 RUN chmod +x /app/entrypoint-combined.sh
 
-ENV ENGINE=opus \
+ENV ENGINE=quickmt \
     HF_HOME=/models \
     BIND=127.0.0.1 \
     LIBRETRANSLATE_URL=http://127.0.0.1:5000 \

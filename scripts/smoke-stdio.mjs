@@ -1,20 +1,4 @@
 #!/usr/bin/env node
-/**
- * End-to-end smoke test for the stdio transport.
- *
- * The HTTP transport has its own test (scripts/smoke.mjs). This one covers the
- * mode that is the default when the server is spawned locally, where a single
- * stray write to stdout would corrupt the JSON-RPC framing — which is why the
- * design routes every diagnostic to stderr. That invariant is asserted here.
- *
- * Speaks newline-delimited JSON-RPC over stdin/stdout, the way an MCP client
- * does, against the COMPILED output (dist/index.js) on Node.
- *
- * It does not validate LibreTranslate: the upstream is the same stub, serving
- * the shapes read from LibreTranslate commit 4aca61bd.
- *
- *   node scripts/smoke-stdio.mjs
- */
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -32,16 +16,8 @@ if (!fs.existsSync(ENTRY)) {
 }
 
 let passed = 0;
-/**
- * Server stderr, accumulated and printed on failure. Without it a red test says
- * only that something broke, which is the opposite of useful.
- */
 let stderrBuffer = "";
 const childStderr = () => stderrBuffer;
-/**
- * `fn` is awaited. An unawaited async assertion reports success before it has
- * run, which would make the whole suite pass unconditionally.
- */
 const check = async (label, fn) => {
   try {
     await fn();
@@ -82,7 +58,6 @@ const json = (res, payload, status = 200) => {
   res.end(body);
 };
 
-/** Same stub as the HTTP test: only shapes confirmed in pinned upstream source. */
 function startStub(port) {
   const LANGUAGES = [
     { code: "en", name: "English", targets: ["fr"] },
@@ -108,7 +83,6 @@ function startStub(port) {
   return new Promise((resolve) => server.listen(port, "127.0.0.1", () => resolve(server)));
 }
 
-/** Buffers newline-delimited JSON-RPC messages off a stream. */
 function reader(stream, onLine) {
   let buf = "";
   stream.on("data", (chunk) => {
@@ -143,7 +117,6 @@ const run = async () => {
     try {
       messages.push(JSON.parse(line));
     } catch (err) {
-      // recorded verbatim; the purity check below reports it
       messages.push({ __unparseable: line, __error: err.message });
     }
   });
@@ -175,7 +148,6 @@ const run = async () => {
   };
 
   try {
-    // the startup banner must appear on stderr, since stdout is the protocol
     const bannerDeadline = Date.now() + 15000;
     while (!/LibreTranslate MCP Server läuft \(stdio\)/.test(stderrBuffer) && Date.now() < bannerDeadline) {
       await new Promise((r) => setTimeout(r, 50));
@@ -248,9 +220,6 @@ const run = async () => {
       assert.match(result.content[0].text, /cannot be combined with alternatives/);
     });
 
-    // Purity is asserted last, and deliberately so: before any traffic has
-    // been sent, an empty stdout is correct, not a fault. The property worth
-    // checking is that a populated stdout carries protocol and nothing else.
     await check("every stdout line is JSON-RPC and nothing else", async () => {
       assert.ok(rawStdout.length >= 4, `expected several responses, saw ${rawStdout.length}`);
       const bad = messages.filter((m) => m.__unparseable);

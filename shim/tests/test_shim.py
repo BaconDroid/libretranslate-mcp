@@ -264,3 +264,60 @@ def test_unknown_engine_fails_loudly():
         [sys.executable, "mt_lt_shim.py"], cwd=here, env={**os.environ, "ENGINE": "versr"}, capture_output=True
     )
     assert proc.returncode != 0, "unknown ENGINE must exit non-zero"
+
+
+def test_quickmt_engine_loads_its_own_tokenizers_and_translator(monkeypatch, tmp_path):
+    import importlib
+    import sentencepiece
+    import ctranslate2
+
+    class FakeTokenizer:
+        def __init__(self, model_file):
+            self.model_file = model_file
+
+        def encode(self, text, out_type=str):
+            return text.split()
+
+        def decode(self, tokens):
+            return " ".join(tokens)
+
+    class FakeTranslator:
+        def __init__(self, path, **kwargs):
+            self.path = path
+            self.kwargs = kwargs
+
+        def translate_batch(self, batch, **kwargs):
+            class Result:
+                hypotheses = [list(batch[0])]
+
+            return [Result()]
+
+    for pair in ("en_fr", "fr_en"):
+        (tmp_path / pair).mkdir()
+
+    calls = {"spm": [], "ct2": []}
+
+    def fake_spm(model_file):
+        calls["spm"].append(model_file)
+        return FakeTokenizer(model_file)
+
+    def fake_ct2(path, **kwargs):
+        calls["ct2"].append((path, kwargs))
+        return FakeTranslator(path, **kwargs)
+
+    monkeypatch.setattr(sentencepiece, "SentencePieceProcessor", fake_spm)
+    monkeypatch.setattr(ctranslate2, "Translator", fake_ct2)
+    monkeypatch.setenv("ENGINE", "quickmt")
+    monkeypatch.setenv("QUICKMT_DIR", str(tmp_path))
+    try:
+        importlib.reload(mt_lt_shim)
+        kind, pairs = mt_lt_shim.load_engine()
+        assert kind == "quickmt"
+        assert set(pairs) == {("en", "fr"), ("fr", "en")}
+        assert len(calls["ct2"]) == 2
+        assert all(str(p).startswith(str(tmp_path)) for p in (c[0] for c in calls["ct2"]))
+        assert all(str(f).startswith(str(tmp_path)) for f in calls["spm"])
+        assert len(calls["spm"]) == 4
+    finally:
+        monkeypatch.setenv("ENGINE", "opus")
+        importlib.reload(mt_lt_shim)

@@ -1,28 +1,4 @@
 #!/usr/bin/env node
-/**
- * End-to-end smoke test for the HTTP transport.
- *
- * Runs against the COMPILED output (dist/index.js), which is what the container
- * actually executes, on the runtime the container actually uses (Node). It
- * stands up a stub upstream that serves exactly the response shapes read out of
- * LibreTranslate commit 4aca61bd, then exercises:
- *
- *   - the status paths: /health, 401, 405, 413, 404
- *   - the MCP handshake, and tools/list on a SECOND request, which is what a
- *     fresh server per request means in practice
- *   - tools/call on all three tools, against the upstream contract
- *   - the defensive paths: html+alternatives refused before any network call,
- *     a non-2xx response reported with status and body, and a 200 whose shape
- *     is unrecognised failing loudly with the payload quoted
- *
- * It does NOT validate LibreTranslate, and it does not exercise the stdio
- * transport. Both remain open; see unraid-stack/docs/LIBRETRANSLATE-MCP-NEXT.md.
- *
- * No test framework and no new dependency: node:assert plus a plain exit code,
- * so it behaves the same in CI and on a laptop.
- *
- *   node scripts/smoke.mjs
- */
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -46,11 +22,6 @@ if (!fs.existsSync(ENTRY)) {
 }
 
 let passed = 0;
-/**
- * `fn` is awaited. This matters: an unawaited async assertion reports "ok"
- * before it has run, so every check would pass unconditionally and the real
- * failure would surface later as an unhandled rejection.
- */
 const check = async (label, fn) => {
   try {
     await fn();
@@ -62,7 +33,6 @@ const check = async (label, fn) => {
   }
 };
 
-/** Ask the OS for a free port by binding one and releasing it. */
 const freePort = () =>
   new Promise((resolve, reject) => {
     const s = createServer();
@@ -92,11 +62,6 @@ const json = (res, payload, status = 200) => {
   res.end(body);
 };
 
-/**
- * The stub upstream. Every response body below mirrors LibreTranslate commit
- * 4aca61bd: app.py L866-871 for /translate, L1145 for /detect, L535-538 for
- * /languages. Nothing here is invented.
- */
 function startStub(port, { wrongShape = false } = {}) {
   const LANGUAGES = [
     { code: "en", name: "English", targets: ["fr"] },
@@ -117,7 +82,6 @@ function startStub(port, { wrongShape = false } = {}) {
       const result = { translatedText: "La maison est tres vieille." };
       if (b.source === "auto") result.detectedLanguage = { language: "en", confidence: 100 };
       if (Number(b.alternatives) > 0) {
-        // app.py L861 filter_unique(..., translated_text): the primary is excluded
         result.alternatives = ["La maison est tres ancienne.", "La maison est vieille."];
       }
       return json(res, result);
@@ -146,15 +110,6 @@ const rpc = async (url, method, params, id = 1) => {
   return { status: r.status, body: await r.json() };
 };
 
-/**
- * Calls a tool and returns its payload.
- *
- * On success the tool returns pretty-printed JSON, so the payload is parsed and
- * returned as an object. On a handled failure it returns the error message as
- * PLAIN TEXT, which is what makes the message readable in a client. So a parse
- * failure here is not a bug: the raw text is returned and the caller asserts on
- * it with a pattern.
- */
 const callTool = async (url, name, args) => {
   const { body } = await rpc(url, "tools/call", { name, arguments: args });
   const result = body.result ?? body;
@@ -182,11 +137,6 @@ const waitForHealth = async (url, timeoutMs = 15000) => {
   throw new Error(`server never became healthy: ${last}`);
 };
 
-/**
- * Server stderr, accumulated across every instance spawned during the run and
- * printed on failure. Without it a red test says only that something broke,
- * which is the opposite of useful.
- */
 let serverStderr = "";
 
 function startServer(port, upstream, extraEnv = {}) {
@@ -311,7 +261,6 @@ const run = async () => {
       assert.match(r, /cannot be combined with alternatives/);
     });
 
-    // a 200 whose shape the client does not recognise
     await new Promise((r) => stub.close(r));
     stub = await startStub(stubPort, { wrongShape: true });
     await check("an unrecognised 200 shape fails loudly with the payload quoted", async () => {
@@ -322,7 +271,6 @@ const run = async () => {
     await new Promise((r) => stub.close(r));
     stub = await startStub(stubPort);
 
-    // an upstream that is simply not there
     srv.child.kill("SIGKILL");
     await new Promise((r) => setTimeout(r, 300));
     srv = startServer(mcpPort, "http://127.0.0.1:1", {});

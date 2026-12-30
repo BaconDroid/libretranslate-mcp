@@ -1,8 +1,3 @@
-/**
- * Code spans, table rows and markdown indented code blocks never reach the
- * engine: measured 2026-12-13/14, it rewrites fences, collapses tables and
- * reflows indented YAML into a single line.
- */
 
 const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})/u;
 const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/mu;
@@ -19,7 +14,6 @@ function lineSpans(text) {
   return spans;
 }
 
-/** A leading tab is four columns, per CommonMark's tab expansion. */
 function indentOf(line) {
   let columns = 0;
   for (const char of line) {
@@ -30,7 +24,6 @@ function indentOf(line) {
   return columns;
 }
 
-/** A fence opens on a line of backticks or tildes and closes on a longer-or-equal run of the same character. */
 function fenceRanges(spans) {
   const ranges = [];
   for (let i = 0; i < spans.length; i += 1) {
@@ -52,7 +45,6 @@ function fenceRanges(spans) {
   return ranges;
 }
 
-/** A table is found by its delimiter row, then widened over the contiguous lines that carry a pipe. */
 function tableRanges(spans, inside) {
   const ranges = [];
   let i = 0;
@@ -135,21 +127,34 @@ export function splitSegments(text) {
  * A fragment the engine refuses (400 when langdetect cannot name a language) is
  * kept as it is: one bad fragment must not cancel the rest of the translation.
  */
-export async function translateSegments(text, minChars, translate) {
+export async function refineSegments(text, { correct, translate, onError }) {
   const segments = splitSegments(text);
   if (segments.every((segment) => segment.kind !== "text")) return text;
 
   const parts = [];
   for (const segment of segments) {
-    if (segment.kind !== "text" || segment.value.trim().length < minChars) {
+    if (segment.kind !== "text" || segment.value.trim().length === 0) {
       parts.push(segment.value);
       continue;
     }
+    let value = segment.value;
+    if (correct) {
+      try {
+        value = await correct(value);
+      } catch (error) {
+        onError?.("correction", error);
+      }
+    }
     try {
-      parts.push(await translate(segment.value));
-    } catch {
+      parts.push(await translate(value));
+    } catch (error) {
+      onError?.("translation", error);
       parts.push(segment.value);
     }
   }
   return parts.join("");
+}
+
+export function translateSegments(text, translate) {
+  return refineSegments(text, { translate });
 }

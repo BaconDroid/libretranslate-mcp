@@ -1,24 +1,4 @@
 #!/usr/bin/env node
-/**
- * Entry point: both MCP transports and the TRANSPORT switch, in one file.
- *
- *   TRANSPORT=stdio (default) - StdioServerTransport on stdin/stdout
- *   TRANSPORT=http           - node:http server exposing
- *                                GET  /health - liveness probe, no auth, never
- *                                              touches LibreTranslate
- *                                POST /mcp    - MCP Streamable HTTP, bearer-authenticated
- *
- * The HTTP transport is stateless: `sessionIdGenerator: undefined` +
- * `enableJsonResponse: true` means no session id is issued and each POST is
- * answered with a plain JSON body. That requires a fresh transport AND a fresh
- * McpServer per request, which is why handleMcp calls `createServer()` instead
- * of sharing one instance. The server definition itself lives in server.ts,
- * reached through the tools/* register functions; only the HTTP plumbing is here.
- *
- * Every diagnostic goes to stderr, without exception: with the stdio transport
- * stdout carries the JSON-RPC framing, and any stray write there corrupts the
- * protocol.
- */
 
 import { timingSafeEqual } from "node:crypto";
 import { createServer as createHttpServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
@@ -30,14 +10,12 @@ import { DEFAULT_HTTP_PORT, DEFAULT_MAX_BODY_BYTES, SERVER_NAME, SERVER_VERSION 
 import { createServer } from "./server.js";
 import { LibreTranslateClient } from "./services/libretranslate.js";
 
-// --- HTTP transport layer ---------------------------------------------------
 
 const LOG_LEVELS = ["debug", "info", "warn", "error"] as const;
 type LogLevel = (typeof LOG_LEVELS)[number];
 
 const LEVEL_ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
 
-/** Every log line goes to stderr: stdout is the stdio JSON-RPC channel. */
 function currentLogLevel(): LogLevel {
   const raw = (process.env["LOG_LEVEL"] ?? "info").trim().toLowerCase();
   return (LOG_LEVELS as readonly string[]).includes(raw) ? (raw as LogLevel) : "info";
@@ -65,10 +43,6 @@ function sendJson(res: ServerResponse, status: number, payload: unknown, headers
   res.end(body);
 }
 
-/**
- * Constant-time bearer token comparison.
- * Length is checked first: timingSafeEqual throws on buffers of unequal length.
- */
 function isAuthorized(req: IncomingMessage, expectedToken: string): boolean {
   const header = req.headers["authorization"];
   if (typeof header !== "string") return false;
@@ -87,12 +61,6 @@ type BodyResult =
   | { status: "invalid"; message: string }
   | { status: "aborted" };
 
-/**
- * Read and JSON-parse the request body, refusing anything over `maxBytes`.
- * The cap is enforced *while* reading (and from Content-Length up front) so an
- * oversized body is never buffered, rather than accumulating chunks and
- * checking the total afterwards.
- */
 function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<BodyResult> {
   return new Promise<BodyResult>((resolve) => {
     let settled = false;
@@ -115,7 +83,6 @@ function readJsonBody(req: IncomingMessage, maxBytes: number): Promise<BodyResul
       if (settled) return;
       size += chunk.length;
       if (size > maxBytes) {
-        // Stop reading immediately: the rest of the body is never buffered.
         req.pause();
         finish({ status: "too_large" });
         return;
@@ -161,7 +128,6 @@ async function handleMcp(req: IncomingMessage, res: ServerResponse, authToken: s
 
   if (body.status === "too_large") {
     sendJson(res, 413, { error: `Request body exceeds the ${maxBodyBytes} byte limit (MAX_BODY_BYTES).` });
-    // Close the connection so the client cannot keep streaming a body we stopped reading.
     res.on("finish", () => req.destroy());
     return;
   }
@@ -194,9 +160,6 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, authToke
   const path = new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`).pathname;
 
   if (req.method === "GET" && path === "/health") {
-    // Intentionally unauthenticated and intentionally cheap: it reports this
-    // process only, it does not probe LibreTranslate, so a slow upstream does
-    // not make the container look dead to Docker or to a load balancer.
     sendJson(res, 200, {
       status: "ok",
       service: SERVER_NAME,
@@ -238,12 +201,6 @@ async function handleRequest(req: IncomingMessage, res: ServerResponse, authToke
   });
 }
 
-/**
- * Plain-JSON translation for callers that are not MCP clients (the OpenCode
- * prompt plugin is one). It answers with the same upstream shapes the tools
- * use, so a caller does not have to speak the MCP protocol to reach the engine
- * that only listens on the container's loopback.
- */
 async function handlePlainTranslation(
   req: IncomingMessage,
   res: ServerResponse,
@@ -315,13 +272,10 @@ async function handlePlainTranslation(
     });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    // An upstream rejection is the caller's answer, not a crash: surface 502 so
-    // a caller can tell "the engine refused" from "this server is broken".
     sendJson(res, 502, { error: message });
   }
 }
 
-// --- Transports and switch --------------------------------------------------
 
 async function runStdio(): Promise<void> {
   const server = createServer();
@@ -330,7 +284,6 @@ async function runStdio(): Promise<void> {
   console.error("LibreTranslate MCP Server läuft (stdio)");
 }
 
-/** Start the HTTP transport. Resolves once the server is listening. */
 async function runHttp(): Promise<Server> {
   const port = readPositiveInt(process.env["PORT"], DEFAULT_HTTP_PORT);
   const maxBodyBytes = readPositiveInt(process.env["MAX_BODY_BYTES"], DEFAULT_MAX_BODY_BYTES);
