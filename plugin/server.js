@@ -28,14 +28,7 @@ const DEFAULTS = {
   cavemanMethod: "nlp",
   cavemanTimeoutMs: 2500,
   cavemanMaxChars: 16000,
-  cavemanDecompressHint: true,
 };
-
-// One-line reading aid derived from upstream prompts/decompression.txt. It is
-// appended after a compressed prompt so the model expands the caveman text
-// itself before answering; no extra LLM call is made.
-const DECOMPRESS_HINT =
-  "(The text above is caveman-compressed: short sentences, articles and connectives removed. Expand it to fluent English in your head before answering; keep every fact, constraint, negation and step.)";
 
 const MAX_PARENT_LOOKUPS = 500;
 
@@ -138,10 +131,6 @@ function readConfig(options) {
     cavemanMaxChars: readPositiveInt(
       raw["cavemanMaxChars"] ?? env["LIBRETRANSLATE_PLUGIN_CAVEMAN_MAX_CHARS"],
       DEFAULTS.cavemanMaxChars,
-    ),
-    cavemanDecompressHint: readFlag(
-      raw["cavemanDecompressHint"],
-      env["LIBRETRANSLATE_PLUGIN_CAVEMAN_DECOMPRESS_HINT"] ?? (DEFAULTS.cavemanDecompressHint ? "1" : ""),
     ),
   };
 }
@@ -571,30 +560,22 @@ const plugin = {
           });
           if (translated.trim().length === 0 || translated === original) return;
           let finalText = translated;
-          let compressed = false;
           if (config.cavemanEnabled) {
             // Compression runs on the post-translation text, so the target
             // language is the one Caveman must load a model for (Section 6:
             // "Caveman receives the target, not the source").
             const compressionLanguage = config.target ?? DEFAULTS.target;
             try {
-              const candidate = await compressSegments(
+              finalText = await compressSegments(
                 translated,
                 compressionLanguage,
                 { ...config, deadline },
                 fetchImpl,
               );
-              if (candidate !== translated) {
-                finalText = candidate;
-                compressed = true;
-              }
             } catch (error) {
               const message = error instanceof Error ? error.message : String(error);
               console.error(`[libretranslate-prompt] compression skipped, left untouched: ${message}`);
             }
-          }
-          if (compressed && config.cavemanDecompressHint) {
-            finalText = `${finalText}\n\n${DECOMPRESS_HINT}`;
           }
           event.prompt.text = finalText;
         } catch (error) {
