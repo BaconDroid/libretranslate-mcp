@@ -291,7 +291,6 @@ const plugin = {
             timeoutMs: config.timeoutMs,
           })
         : null;
-    if (grammaria) process.once("exit", () => grammaria.close());
 
     if (!config.enabled && !config.responseEnabled) {
       console.error("[libretranslate-prompt] disabled (set options.enabled / options.responseEnabled)");
@@ -407,6 +406,8 @@ const plugin = {
         }
       });
     }
+
+    return () => grammaria?.close();
   },
 };
 
