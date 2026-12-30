@@ -1,8 +1,6 @@
 
 import { collectContent, rewriteSse, responseWith } from "./sse.js";
 import { refineSegments } from "./segments.js";
-import { createGrammariaClient } from "./grammaria.js";
-import { createHarperClient } from "./harper.js";
 
 const DEFAULTS = {
   enabled: false,
@@ -16,14 +14,10 @@ const DEFAULTS = {
   fallbackSource: "",
   responseFallbackSource: "",
   correctEnabled: false,
-  correctEngine: "languagetool",
   languageToolUrl: "http://127.0.0.1:8010/v2",
   correctLanguage: "auto",
-  grammariaBinary: "/root/.local/share/opencode/grammaria/grammaria",
-  grammariaData: "/root/.local/share/opencode/grammaria/assets/fr",
   disabledCategories: ["MISC"],
   responseCorrectEnabled: false,
-  responseCorrectEngine: "languagetool",
   responseCorrectLanguage: "auto",
 };
 
@@ -75,20 +69,11 @@ function readConfig(options) {
       raw["responseFallbackSource"] ?? env["LIBRETRANSLATE_PLUGIN_RESPONSE_FALLBACK_SOURCE"] ?? DEFAULTS.responseFallbackSource,
     ),
     correctEnabled: readFlag(raw["correctEnabled"], env["LIBRETRANSLATE_PLUGIN_CORRECT_ENABLED"]),
-    correctEngine: String(
-      raw["correctEngine"] ?? env["LIBRETRANSLATE_PLUGIN_CORRECT_ENGINE"] ?? DEFAULTS.correctEngine,
-    ),
     languageToolUrl: String(
       raw["languageToolUrl"] ?? env["LIBRETRANSLATE_PLUGIN_LT_URL"] ?? DEFAULTS.languageToolUrl,
     ).replace(/\/+$/, ""),
     correctLanguage: String(
       raw["correctLanguage"] ?? env["LIBRETRANSLATE_PLUGIN_LT_LANGUAGE"] ?? DEFAULTS.correctLanguage,
-    ),
-    grammariaBinary: String(
-      raw["grammariaBinary"] ?? env["LIBRETRANSLATE_PLUGIN_GRAMMARIA_BINARY"] ?? DEFAULTS.grammariaBinary,
-    ),
-    grammariaData: String(
-      raw["grammariaData"] ?? env["LIBRETRANSLATE_PLUGIN_GRAMMARIA_DATA"] ?? DEFAULTS.grammariaData,
     ),
     disabledCategories: readList(
       raw["disabledCategories"] ?? env["LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES"],
@@ -97,11 +82,6 @@ function readConfig(options) {
     responseCorrectEnabled: readFlag(
       raw["responseCorrectEnabled"],
       env["LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED"],
-    ),
-    responseCorrectEngine: String(
-      raw["responseCorrectEngine"] ??
-        env["LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENGINE"] ??
-        DEFAULTS.responseCorrectEngine,
     ),
     responseCorrectLanguage: String(
       raw["responseCorrectLanguage"] ??
@@ -224,21 +204,11 @@ export async function correctWithLanguageTool(text, config, fetchImpl) {
   return applyCorrections(text, parsed.matches, config.disabledCategories);
 }
 
-export async function correctText(text, config, fetchImpl, grammariaClient) {
-  if (String(config.correctEngine ?? "languagetool").toLowerCase() === "grammaria") {
-    if (!grammariaClient) throw new Error("grammaria correction requested but no client is configured");
-    const matches = await grammariaClient.check(text, requestTimeout(config));
-    return applyCorrections(text, matches, config.disabledCategories);
-  }
+export async function correctText(text, config, fetchImpl) {
   return correctWithLanguageTool(text, config, fetchImpl);
 }
 
-export async function correctResponseText(text, config, fetchImpl, harperClient) {
-  if (String(config.responseCorrectEngine ?? "languagetool").toLowerCase() === "harper") {
-    if (!harperClient) throw new Error("harper correction requested but no client is configured");
-    const matches = await harperClient.check(text, requestTimeout(config));
-    return applyCorrections(text, matches, config.disabledCategories);
-  }
+export async function correctResponseText(text, config, fetchImpl) {
   return correctWithLanguageTool(text, config, fetchImpl);
 }
 
@@ -297,22 +267,6 @@ const plugin = {
     const config = readConfig(ctx.options);
     const fetchImpl = typeof ctx.fetch === "function" ? ctx.fetch : fetch;
     const parents = new Map();
-    const grammaria =
-      config.enabled &&
-      config.correctEnabled &&
-      String(config.correctEngine).toLowerCase() === "grammaria"
-        ? createGrammariaClient({
-            binary: config.grammariaBinary,
-            dataDir: config.grammariaData,
-            timeoutMs: config.timeoutMs,
-          })
-        : null;
-    const harper =
-      config.responseEnabled &&
-      config.responseCorrectEnabled &&
-      String(config.responseCorrectEngine).toLowerCase() === "harper"
-        ? createHarperClient({ language: config.responseCorrectLanguage })
-        : null;
 
     if (!config.enabled && !config.responseEnabled) {
       console.error("[libretranslate-prompt] disabled (set options.enabled / options.responseEnabled)");
@@ -323,7 +277,7 @@ const plugin = {
       console.error(
         `[libretranslate-prompt] prompt leg: ${config.url} -> ${config.target} ` +
           `(timeout ${config.timeoutMs} ms)` +
-          (config.correctEnabled ? `, correct with ${config.correctEngine} first` : ""),
+          (config.correctEnabled ? `, correct with ${config.languageToolUrl} first` : ""),
       );
       await ctx.session.hook("prompt", async (event) => {
         const started = Date.now();
@@ -336,7 +290,7 @@ const plugin = {
           const translated = await refineSegments(original, {
             correct: config.correctEnabled
               ? (segment) =>
-                  correctText(segment, { ...config, deadline: correctDeadline }, fetchImpl, grammaria)
+                  correctText(segment, { ...config, deadline: correctDeadline }, fetchImpl)
               : undefined,
             translate: (segment) =>
               translateWithFallback(segment, { ...config, deadline }, fetchImpl, config.fallbackSource),
@@ -358,7 +312,7 @@ const plugin = {
       console.error(
         `[libretranslate-prompt] response leg: ${config.url} -> ${config.responseTarget} ` +
           `(timeout ${config.timeoutMs} ms, code spans protected)` +
-          (config.responseCorrectEnabled ? `, correct with ${config.responseCorrectEngine} first` : ""),
+          (config.responseCorrectEnabled ? `, correct with ${config.languageToolUrl} first` : ""),
       );
       await ctx.session.hook("http.response", async (event) => {
         if (event.kind !== "primary") return;
@@ -403,7 +357,6 @@ const plugin = {
                       deadline: correctDeadline,
                     },
                     fetchImpl,
-                    harper,
                   )
               : undefined,
             translate: (segment) =>
@@ -430,10 +383,7 @@ const plugin = {
       });
     }
 
-    return () => {
-      grammaria?.close();
-      harper?.close().catch(() => {});
-    };
+    return () => {};
   },
 };
 
