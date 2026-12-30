@@ -837,7 +837,7 @@ test("cavemanTimeoutMs caps the caveman call even when timeoutMs is larger", asy
   assert.equal(signal.aborted, true, "the caveman call must be aborted at cavemanTimeoutMs");
 });
 
-test("a prose segment carrying a negation is left untouched while other prose still compresses", async () => {
+test("negations are masked before compression and restored after, other prose still compresses", async () => {
   const seen = [];
   const ctx = makeCtx(
     { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL },
@@ -850,8 +850,10 @@ test("a prose segment carrying a negation is left untouched while other prose st
         return new Response(JSON.stringify({ translatedText: translated }), { status: 200 });
       },
       caveman: (init) => {
-        seen.push(JSON.parse(init.body).params.arguments.text);
-        return cavemanReply("COMPRESSED");
+        const text = JSON.parse(init.body).params.arguments.text;
+        seen.push(text);
+        // The real compressor drops stop words but keeps the placeholder token.
+        return cavemanReply(text.replace(/\bPlease\b\s*/, "").trim());
       },
     }),
   );
@@ -860,14 +862,15 @@ test("a prose segment carrying a negation is left untouched while other prose st
   const event = { prompt: { text: original } };
   await ctx.hooks.prompt(event);
 
-  assert.equal(seen.length, 1, "only the segment without a negation reaches caveman");
-  assert.equal(seen[0], "Explain the deployment steps in detail.");
-  assert.match(event.prompt.text, /Please do not push the button\./);
+  assert.equal(seen.length, 2, "both prose segments are compressed");
+  assert.equal(seen.some((text) => /\bnot\b/i.test(text)), false, "the negation word itself never reaches caveman");
+  assert.match(seen[0], /ZQNEG[A-Z]+ZQ/, "the negation is replaced by a placeholder token");
+  assert.match(event.prompt.text, /do not push the button\./);
   assert.match(event.prompt.text, /`x`/);
-  assert.match(event.prompt.text, /COMPRESSED/);
+  assert.match(event.prompt.text, /Explain the deployment steps in detail\./);
 });
 
-test("French negations are protected as well", async () => {
+test("French negations are masked and restored as well", async () => {
   const seen = [];
   const ctx = makeCtx(
     { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL, target: "fr" },
@@ -880,8 +883,9 @@ test("French negations are protected as well", async () => {
         return new Response(JSON.stringify({ translatedText: translated }), { status: 200 });
       },
       caveman: (init) => {
-        seen.push(JSON.parse(init.body).params.arguments.text);
-        return cavemanReply("COMPRESSED");
+        const text = JSON.parse(init.body).params.arguments.text;
+        seen.push(text);
+        return cavemanReply(text.replace(/\bNe\b/, "").trim());
       },
     }),
   );
@@ -890,9 +894,24 @@ test("French negations are protected as well", async () => {
   const event = { prompt: { text: original } };
   await ctx.hooks.prompt(event);
 
-  assert.equal(seen.length, 1);
-  assert.equal(seen[0], "Explique les étapes de déploiement en détail.");
+  assert.equal(seen.length, 2);
+  assert.equal(seen.some((text) => /\bpas\b/i.test(text)), false, "French negation words never reach caveman");
+  assert.match(seen[0], /ZQNEG[A-Z]+ZQ/);
   assert.match(event.prompt.text, /Ne pousse pas le bouton\./);
   assert.match(event.prompt.text, /`x`/);
-  assert.match(event.prompt.text, /COMPRESSED/);
+});
+
+test("a segment whose negation placeholder is dropped falls back to the uncompressed text", async () => {
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL },
+    routedCaveman({
+      translate: (init) => new Response(JSON.stringify({ translatedText: JSON.parse(init.body).q }), { status: 200 }),
+      caveman: () => cavemanReply("COMPRESSED WITHOUT PLACEHOLDER"),
+    }),
+  );
+  await plugin.setup(ctx);
+  const original = "Do not push the button. `x` Explain the deployment steps in detail.";
+  const event = { prompt: { text: original } };
+  await ctx.hooks.prompt(event);
+  assert.match(event.prompt.text, /Do not push the button\./);
 });

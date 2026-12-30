@@ -347,11 +347,13 @@ Compression runs **after** translation on the prompt leg, so the language
 passed to `caveman_compress` is the translation target (`en` for a French
 prompt), not the detected source. Only the prose segments cross Caveman: fenced
 code, inline code, tables and indented blocks are spliced back byte-identical by
-offset, exactly like the translation stage. A prose segment that carries a
-negation (English or French: `not`, `never`, `don't`, `ne`, `pas`, `jamais`,
-`sans`, ...) is **left untouched**, because the Caveman NLP/MLM algorithms drop
-negation words and invert the meaning (upstream issue #11); the other segments
-still compress. A Caveman error, timeout, JSON-RPC error or prose above
+offset, exactly like the translation stage. Negation words (English or French:
+`not`, `never`, `don't`, `ne`, `pas`, `jamais`, `sans`, ...) are swapped for a
+placeholder token before compression and restored afterwards, because the
+Caveman NLP/MLM algorithms drop them and invert the meaning (upstream issue
+#11); the rest of the segment still compresses. If the placeholder does not
+survive compression, the segment is left untouched. A Caveman error, timeout,
+JSON-RPC error or prose above
 `cavemanMaxChars` is logged (`compression skipped, left untouched`) and leaves
 the translated text as it is. The response leg never compresses.
 

@@ -285,16 +285,39 @@ export async function compressWithCaveman(text, language, config, fetchImpl) {
 }
 
 // Negations invert the meaning of a sentence and the caveman NLP/MLM
-// algorithms drop them (upstream issue #11). A prose segment carrying a
-// negation is left untouched instead of being compressed.
-const NEGATION = /(?:\b(?:not|no|never|without|cannot|can['\u2019]t|couldn['\u2019]t|didn['\u2019]t|doesn['\u2019]t|don['\u2019]t|hadn['\u2019]t|hasn['\u2019]t|haven['\u2019]t|isn['\u2019]t|mustn['\u2019]t|shan['\u2019]t|shouldn['\u2019]t|wasn['\u2019]t|weren['\u2019]t|won['\u2019]t|wouldn['\u2019]t|ne|pas|jamais|sans|aucun|aucune|personne)\b|n['\u2019])/iu;
+// algorithms drop them (upstream issue #11). Each negation word is swapped for
+// a placeholder token before compression and restored afterwards, so the rest
+// of the prose still compresses. If the compressor drops a placeholder, the
+// segment is left untouched rather than risking an inverted meaning.
+const NEGATION = /(?:\b(?:not|no|never|without|cannot|can['\u2019]t|couldn['\u2019]t|didn['\u2019]t|doesn['\u2019]t|don['\u2019]t|hadn['\u2019]t|hasn['\u2019]t|haven['\u2019]t|isn['\u2019]t|mustn['\u2019]t|shan['\u2019]t|shouldn['\u2019]t|wasn['\u2019]t|weren['\u2019]t|won['\u2019]t|wouldn['\u2019]t|ne|pas|jamais|sans|aucun|aucune|personne)\b|n['\u2019])/giu;
+
+function negationPlaceholder(index) {
+  let n = index;
+  let letters = "";
+  do {
+    letters = String.fromCharCode(65 + (n % 26)) + letters;
+    n = Math.floor(n / 26) - 1;
+  } while (n >= 0);
+  return `ZQNEG${letters}ZQ`;
+}
+
+function maskNegations(text) {
+  const originals = [];
+  const masked = text.replace(NEGATION, (match) => {
+    const placeholder = negationPlaceholder(originals.length);
+    originals.push(match);
+    return placeholder;
+  });
+  return { masked, originals };
+}
 
 /**
  * Compresses only the prose segments, splicing the compressed text back by
  * offset so fenced code, inline code, tables and indented blocks stay
  * byte-identical. Returns the input unchanged when the prose is too long to
- * fit beneath the Caveman input cap. Prose segments containing a negation are
- * left untouched.
+ * fit beneath the Caveman input cap. Negation words are masked with a
+ * placeholder and restored after compression; a segment whose placeholder
+ * does not survive compression is left untouched.
  */
 export async function compressSegments(text, language, config, fetchImpl) {
   const segments = splitSegments(text);
@@ -315,10 +338,22 @@ export async function compressSegments(text, language, config, fetchImpl) {
     const lead = segment.value.match(/^\s*/u)[0];
     const trail = segment.value.match(/\s*$/u)[0];
     const body = segment.value.slice(lead.length, segment.value.length - trail.length);
-    const compressed = body.trim().length === 0 || NEGATION.test(body)
-      ? body
-      : await compressWithCaveman(body, language, config, fetchImpl);
-    parts.push(lead + compressed + trail);
+    if (body.trim().length === 0) {
+      parts.push(segment.value);
+      continue;
+    }
+    const { masked, originals } = maskNegations(body);
+    const compressed = await compressWithCaveman(masked, language, config, fetchImpl);
+    const allPresent = originals.every((_, index) => compressed.includes(negationPlaceholder(index)));
+    let restored = body;
+    if (allPresent) {
+      let candidate = compressed;
+      for (let index = 0; index < originals.length; index += 1) {
+        candidate = candidate.replace(negationPlaceholder(index), originals[index]);
+      }
+      if (!candidate.includes("ZQNEG")) restored = candidate;
+    }
+    parts.push(lead + restored + trail);
   }
   return parts.join("");
 }
