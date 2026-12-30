@@ -470,3 +470,41 @@ test("correctText fails loudly on a malformed LanguageTool body", async () => {
   );
 });
 
+test("correctText uses grammaria when configured and applies its matches", async () => {
+  const calls = [];
+  const fakeClient = {
+    async check(text, timeoutMs) {
+      calls.push({ text, timeoutMs });
+      return [
+        {
+          offset: 0,
+          length: 5,
+          replacements: [{ value: "Bonjour" }],
+          rule: { id: "STUB", issueType: "uncategorized", category: { id: "AGREEMENT" } },
+        },
+        {
+          offset: 5,
+          length: 1,
+          replacements: [{ value: "\u202f?" }],
+          rule: { id: "FRENCH_WHITESPACE", issueType: "uncategorized", category: { id: "MISC" } },
+        },
+      ];
+    },
+  };
+  const result = await correctText(
+    "Salut ?",
+    {
+      correctEngine: "grammaria",
+      correctLanguage: "fr",
+      timeoutMs: 1000,
+      disabledCategories: ["MISC"],
+    },
+    async () => {
+      throw new Error("fetch must not be called for grammaria");
+    },
+    fakeClient,
+  );
+
+  assert.equal(result, "Bonjour ?");
+  assert.deepEqual(calls, [{ text: "Salut ?", timeoutMs: 1000 }]);
+});

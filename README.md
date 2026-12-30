@@ -13,9 +13,9 @@ Who this is for:
   prompts and replies, without sending text to a cloud API.
 - **Unraid / Docker self-hosters** who want the combined image
   `ghcr.io/bacondroid/libretranslate-mcp:latest` behind a private network.
-- **OpenCode users** who want the optional prompt plugin (LanguageTool
-  correction + translation on the prompt leg, LanguageTool correction +
-  translation on the reply leg; both fail-open and both optional).
+- **OpenCode users** who want the optional prompt plugin (Grammaria correction
+  + translation on the prompt leg, LanguageTool correction + translation on
+  the reply leg; both fail-open and both optional).
 
 What it is not: a general-purpose translation framework, a glossary / TM / doc
 translator, or a wrapper around a cloud provider. It is a thin, honest wrapper
@@ -284,8 +284,8 @@ in the tool error. Call `languages` to see reality.
 
 `plugin/server.js` is an OpenCode plugin with **two independently switchable
 legs**: `enabled` optionally corrects and then translates the user's text at
-admission (`correctEnabled` adds the LanguageTool correction pass),
-`responseEnabled`
+admission (`correctEnabled` adds the correction pass, LanguageTool or Grammaria
+via `correctEngine`), `responseEnabled`
 rewrites the assistant's reply in the provider stream. All are off by default.
 
 Every option also reads an environment variable, so a deployment that cannot
@@ -297,12 +297,16 @@ edit the plugin block can still configure it.
 | `url` | `LIBRETRANSLATE_PLUGIN_URL` | `http://127.0.0.1:8787` | this server's plain-JSON face |
 | `target` | `LIBRETRANSLATE_PLUGIN_TARGET` | `en` | |
 | `timeoutMs` | `LIBRETRANSLATE_PLUGIN_TIMEOUT_MS` | `5000` | budget for a whole leg, not per request; correction gets at most half |
-| `correctEnabled` | `LIBRETRANSLATE_PLUGIN_CORRECT_ENABLED` | `false` | LanguageTool correction pass before translation, prompt leg only |
+| `correctEnabled` | `LIBRETRANSLATE_PLUGIN_CORRECT_ENABLED` | `false` | correction pass before translation, prompt leg only |
+| `correctEngine` | `LIBRETRANSLATE_PLUGIN_CORRECT_ENGINE` | `languagetool` | `languagetool` or `grammaria` (local French checker) |
 | `languageToolUrl` | `LIBRETRANSLATE_PLUGIN_LT_URL` | `http://127.0.0.1:8010/v2` | LanguageTool API base; `/check` is appended |
 | `correctLanguage` | `LIBRETRANSLATE_PLUGIN_LT_LANGUAGE` | `auto` | LanguageTool `language` parameter |
-| `disabledCategories` | `LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES` | `["MISC"]` | LanguageTool rule category ids (`rule.category.id`) to skip. Array or comma-separated string. Default `MISC` drops the NBSP rule; `[]` re-enables it |
-| `responseCorrectEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED` | `false` | LanguageTool correction pass on the reply before response translation |
-| `responseCorrectLanguage` | `LIBRETRANSLATE_PLUGIN_RESPONSE_LT_LANGUAGE` | `auto` | LanguageTool `language` parameter for the response correction (the deployment sets `en-US`) |
+| `grammariaBinary` | `LIBRETRANSLATE_PLUGIN_GRAMMARIA_BINARY` | `/root/.local/share/opencode/grammaria/grammaria` | Grammaria binary used when `correctEngine: grammaria` |
+| `grammariaData` | `LIBRETRANSLATE_PLUGIN_GRAMMARIA_DATA` | `/root/.local/share/opencode/grammaria/assets/fr` | Grammaria `GRAMMARIA_DATA` directory |
+| `disabledCategories` | `LIBRETRANSLATE_PLUGIN_LT_DISABLED_CATEGORIES` | `["MISC"]` | LanguageTool-compatible rule category ids (`rule.category.id`) to skip; Grammaria uses the same ids. Array or comma-separated string. Default `MISC` drops the NBSP rule in both engines; `[]` re-enables it |
+| `responseCorrectEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENABLED` | `false` | correction pass on the reply before response translation |
+| `responseCorrectEngine` | `LIBRETRANSLATE_PLUGIN_RESPONSE_CORRECT_ENGINE` | `languagetool` | `languagetool` or `harper` (local English checker via `harper.js`); independent of `correctEngine` |
+| `responseCorrectLanguage` | `LIBRETRANSLATE_PLUGIN_RESPONSE_LT_LANGUAGE` | `auto` | language/dialect for the response correction (`en-US` selects Harper's American dialect; the deployment sets `en-US`) |
 | `responseEnabled` | `LIBRETRANSLATE_PLUGIN_RESPONSE_ENABLED` | `false` | assistant leg, independent of `enabled` |
 | `responseTarget` | `LIBRETRANSLATE_PLUGIN_RESPONSE_TARGET` | `fr` | language the reply is translated into |
 | `source` | `LIBRETRANSLATE_PLUGIN_SOURCE` | `auto` | prompt-leg source; anything but `auto` skips detection |
@@ -322,12 +326,14 @@ case-preserving diacritic fix (`ca` -> `ça`). Unknown-word guesses are skipped
 because `FR_SPELLING_RULE` offers dictionary replacements for names and slang
 (`Flaresolverr`, `leak`), and multi-choice grammar matches are skipped because
 the first suggestion can be wrong (`les chien` -> `le chien` before `les
-chiens`). `disabledCategories` drops whole rule categories before any match is applied;
-the deployment sets `["MISC"]` because that category is `FRENCH_WHITESPACE` alone,
-whose narrow NBSP made the engine drop trailing sentences; it is in the default
-list. Both legs correct through the same LanguageTool HTTP API; the reply
-correction uses `responseCorrectLanguage` (the deployment sets `en-US`). A
-correction failure is logged, skipped, and translation still runs
+chiens`). `disabledCategories` drops whole rule categories before any match is applied
+(LanguageTool ids; Grammaria matches them); the deployment sets `["MISC"]`
+because that category is `FRENCH_WHITESPACE` alone, whose narrow NBSP made the
+engine drop trailing sentences; it is in the default list. The reply correction uses
+`responseCorrectEngine`, independent of `correctEngine`: `languagetool` (default) or
+`harper` for English replies (`harper.js` runs inside the plugin process; it has no
+NBSP rule and its style suggestions are skipped by the same single-suggestion policy).
+A correction failure is logged, skipped, and translation still runs
 on the original fragment; a translation failure discards the correction and keeps
 the original fragment.
 
@@ -339,10 +345,11 @@ instead of failing.
 
 ```jsonc
 { "plugins": [{ "package": "/path/to/libretranslate-mcp/plugin", "options": {
-  "enabled": true, "correctEnabled": true,
+  "enabled": true, "correctEnabled": true, "correctEngine": "grammaria",
   "disabledCategories": ["MISC"],
   "responseEnabled": true, "responseTarget": "fr",
-  "responseCorrectEnabled": true, "responseCorrectLanguage": "en-US"
+  "responseCorrectEnabled": true, "responseCorrectEngine": "harper",
+  "responseCorrectLanguage": "en-US"
 } }] }
 ```
 
@@ -350,8 +357,8 @@ instead of failing.
 
 | Surface | Prompt leg | Response leg |
 |---|---|---|
-| The user's messages | corrected (LanguageTool), then translated | - |
-| The assistant's replies | - | corrected (LanguageTool), then translated |
+| The user's messages | corrected (LanguageTool or Grammaria), then translated | - |
+| The assistant's replies | - | corrected (LanguageTool or Harper via `responseCorrectEngine`), then translated |
 | Tool-call deltas (the assistant's commands) | n/a | **never touched** |
 | Reasoning / thinking deltas | n/a | **never touched** |
 | Fenced code, inline code, table rows | **never sent** | **never sent** |
@@ -398,10 +405,11 @@ Known limits: markdown indented code is recognised only when a blank line
 precedes the block (the markdown rule); the SSE rewrite assumes the OpenAI shape
 and passes anything else through.
 
-The plugin is verified by `npm run test:plugin` (63 cases: SSE rewriting with tool
+The plugin is verified by `npm run test:plugin` (67 cases: SSE rewriting with tool
 calls intact, code/table/indented-block protection, subagent exclusion, detect
-short-circuit, forced source, per-fragment fail-open, the retry path and the
-LanguageTool correction pass).
+short-circuit, forced source, per-fragment fail-open, the retry path, the
+LanguageTool correction pass, the Grammaria client protocol/exit/timeout and the
+Harper reply correction client).
 
 ## Project layout
 
@@ -429,6 +437,10 @@ plugin/
   sse.js                       provider-SSE rewrite: text only, tool calls intact
   segments.js                  code spans protected from the engine
   *.test.mjs                   node --test suites (63 cases)
+  grammaria.js                 managed `grammaria serve` client (prompt correction)
+  grammaria.test.mjs           node --test suite for the Grammaria client
+  harper.js                    `harper.js` WebAssembly client (reply correction)
+  harper.test.mjs              node --test suite for the Harper client and reply leg
 tsconfig.json
 Dockerfile                     combined image: MCP + engine shim
 entrypoint-mcp.sh              standalone-MCP container entrypoint (split topology)
