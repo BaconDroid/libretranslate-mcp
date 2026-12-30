@@ -24,7 +24,7 @@ const DEFAULTS = {
   cavemanEnabled: false,
   cavemanMcpUrl: "http://127.0.0.1:3001/mcp",
   cavemanPreset: "lite",
-  cavemanMode: "sentence",
+  cavemanMode: "text",
   cavemanMethod: "nlp",
   cavemanTimeoutMs: 2500,
   cavemanMaxChars: 16000,

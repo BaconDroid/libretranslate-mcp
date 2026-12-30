@@ -578,7 +578,7 @@ test("readConfig: caveman keys default off and read options over environment", (
   assert.equal(defaults.cavemanEnabled, false);
   assert.equal(defaults.cavemanMcpUrl, "http://127.0.0.1:3001/mcp");
   assert.equal(defaults.cavemanPreset, "lite");
-  assert.equal(defaults.cavemanMode, "sentence");
+  assert.equal(defaults.cavemanMode, "text");
   assert.equal(defaults.cavemanMethod, "nlp");
   assert.equal(defaults.cavemanTimeoutMs, 2500);
   assert.equal(defaults.cavemanMaxChars, 16000);
@@ -636,7 +636,7 @@ test("compressWithCaveman sends the caveman_compress contract and reads content[
     method: "tools/call",
     params: {
       name: "caveman_compress",
-      arguments: { text: "Hello world.", language: "en", preset: "full", mode: "sentence", method: "mlm" },
+      arguments: { text: "Hello world.", language: "en", preset: "full", mode: "text", method: "mlm" },
     },
   });
 });
