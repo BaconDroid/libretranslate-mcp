@@ -558,12 +558,14 @@ const plugin = {
               console.error(`[libretranslate-prompt] ${stage} skipped, left untouched: ${message}`);
             },
           });
-          if (translated.trim().length === 0 || translated === original) return;
+          if (translated.trim().length === 0) return;
           let finalText = translated;
           if (config.cavemanEnabled) {
             // Compression runs on the post-translation text, so the target
             // language is the one Caveman must load a model for (Section 6:
-            // "Caveman receives the target, not the source").
+            // "Caveman receives the target, not the source"). A prompt that
+            // was already in the target language must still compress, so this
+            // runs even when translation returned the text unchanged.
             const compressionLanguage = config.target ?? DEFAULTS.target;
             try {
               finalText = await compressSegments(
@@ -577,6 +579,7 @@ const plugin = {
               console.error(`[libretranslate-prompt] compression skipped, left untouched: ${message}`);
             }
           }
+          if (finalText === original) return;
           event.prompt.text = finalText;
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);

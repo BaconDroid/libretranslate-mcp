@@ -916,3 +916,24 @@ test("a segment whose negation placeholder is dropped falls back to the uncompre
   assert.match(event.prompt.text, /Do not push the button\./);
 });
 
+
+test("a prompt already in the target language is still compressed", async () => {
+  const seen = [];
+  const ctx = makeCtx(
+    { enabled: true, cavemanEnabled: true, cavemanMcpUrl: CAVEMAN_URL },
+    routedCaveman({
+      translate: (init) => new Response(JSON.stringify({ translatedText: JSON.parse(init.body).q }), { status: 200 }),
+      caveman: (init) => {
+        seen.push(JSON.parse(init.body).params.arguments.text);
+        return cavemanReply("Hello, how you?");
+      },
+    }),
+  );
+  await plugin.setup(ctx);
+  const event = { prompt: { text: "Hello, how are you?" } };
+  await ctx.hooks.prompt(event);
+
+  assert.equal(seen.length, 1, "same-language prompt must still reach caveman");
+  assert.equal(seen[0], "Hello, how are you?");
+  assert.equal(event.prompt.text, "Hello, how you?");
+});
